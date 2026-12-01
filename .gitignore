@@ -1,0 +1,8 @@
+# Device flash dumps (full images + LittleFS logs) — large, and may contain device data.
+tbeam-backups/
+
+# Stock SoftRF firmware downloads (reference only; replaced by tracker-fw).
+softrf-*/
+
+# macOS
+.DS_Store
