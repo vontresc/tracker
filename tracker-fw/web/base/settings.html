@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Base Wi-Fi settings</title>
+<link rel="stylesheet" href="/app.css?v=__BUILD__">
+</head>
+<body>
+<header><div class="brand">Wi-Fi settings</div><a class="btn ghost" href="/">Back</a></header>
+<main style="grid-template-columns:1fr;max-width:520px">
+  <form class="card menu" method="POST" action="/api/wifi">
+    <h3>Access point</h3>
+    <label>SSID <input name="ap_ssid" id="ap_ssid" maxlength="31"></label>
+    <label>Password (8–63 chars, also the admin password) <input name="ap_pass" type="password" minlength="8" maxlength="63" placeholder="unchanged"></label>
+    <h3>Phone hotspot (for live map tiles)</h3>
+    <label><input type="checkbox" name="sta_en" id="sta_en" style="width:auto"> Join a hotspot as well (AP+STA)</label>
+    <label>Hotspot SSID <input name="sta_ssid" id="sta_ssid" maxlength="31"></label>
+    <label>Hotspot password <input name="sta_pass" type="password" maxlength="63" placeholder="unchanged"></label>
+    <label>mDNS hostname <input name="host" id="host" maxlength="24" pattern="[a-z0-9-]+"></label>
+    <p class="muted small">Saving restarts Wi-Fi. If you change the AP password, reconnect with the new one.</p>
+    <menu><button type="submit">Save &amp; restart</button></menu>
+  </form>
+</main>
+<script>
+fetch('/api/wifi').then(r => r.json()).then(c => {
+  for (const k of ['ap_ssid', 'sta_ssid', 'host']) document.getElementById(k).value = c[k] || '';
+  document.getElementById('sta_en').checked = !!c.sta_en;
+});
+</script>
+</body>
+</html>

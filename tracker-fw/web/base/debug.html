@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Debug</title>
+<style>
+:root { --bg:#f4f6f8; --card:#fff; --fg:#111827; --muted:#6b7280; --line:#e5e7eb; --accent:#0e7490; --ok:#15803d; --warn:#b45309; --bad:#b91c1c; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg:#0b0f14; --card:#131a22; --fg:#e5e7eb; --muted:#9ca3af; --line:#243040; --accent:#22d3ee; --ok:#4ade80; --warn:#fbbf24; --bad:#f87171; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+header { position:sticky; top:0; display:flex; gap:8px; align-items:center; padding:8px 16px; background:var(--card); border-bottom:1px solid var(--line); z-index:2; }
+header b { margin-right:auto; }
+a.btn, button { font:inherit; color:var(--fg); background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:4px 10px; text-decoration:none; cursor:pointer; }
+main { display:grid; gap:12px; padding:12px 16px; max-width:1100px; margin:0 auto; grid-template-columns:1fr; }
+@media (min-width: 860px) { main { grid-template-columns:1fr 1fr; } }
+.card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px; min-width:0; }
+h3 { margin:0 0 8px; font-size:13px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; display:flex; gap:8px; align-items:center; }
+table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+td, th { padding:3px 6px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
+td:first-child { color:var(--muted); width:42%; }
+th { color:var(--muted); font-weight:600; font-size:12px; }
+.ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); }
+.pill { font-size:12px; padding:1px 8px; border-radius:999px; border:1px solid currentColor; }
+.bars { display:flex; gap:3px; align-items:flex-end; height:90px; margin-top:6px; }
+.bar { flex:1; min-width:10px; background:var(--accent); border-radius:2px 2px 0 0; position:relative; }
+.bar.weak { background:var(--warn); } .bar.none { background:var(--line); }
+.bar span { position:absolute; bottom:-16px; left:0; right:0; text-align:center; font-size:10px; color:var(--muted); }
+.barwrap { padding-bottom:18px; }
+.muted { color:var(--muted); } .small { font-size:12px; }
+pre { margin:0; max-height:260px; overflow:auto; font-size:11px; background:var(--bg); padding:8px; border-radius:6px; }
+.full { grid-column: 1 / -1; }
+</style>
+</head>
+<body>
+<header><b id="title">Debug</b><span id="upd" class="pill">—</span><a class="btn" href="/">Back</a><button id="pause">Pause</button></header>
+<main>
+  <section class="card"><h3>GPS <span id="gpsBadge" class="pill">—</span></h3><table id="gps"><tbody></tbody></table>
+    <div id="skyWrap" class="barwrap" hidden><div class="small muted" style="margin-top:8px">Signal per satellite (dB-Hz; ≥30 good, <20 weak)</div><div id="sky" class="bars"></div></div></section>
+  <section class="card"><h3>Data link <span id="linkBadge" class="pill">—</span></h3><table id="link"><tbody></tbody></table></section>
+  <section class="card full" id="trkCard" hidden><h3>Trackers heard by this base</h3>
+    <table id="trk"><thead><tr><th>ID</th><th>Slot</th><th>Age</th><th>RX</th><th>Lost</th><th>Loss</th><th>RSSI (min/now/max)</th><th>SNR (min/now)</th><th>Gap / max</th><th>Trk GPS</th></tr></thead><tbody></tbody></table></section>
+  <section class="card" id="sensCard" hidden><h3>Sensors / flight</h3><table id="sens"><tbody></tbody></table></section>
+  <section class="card" id="loopCard" hidden><h3>Main loop (max since last poll)</h3><table id="loop"><tbody></tbody></table></section>
+  <section class="card"><h3>System</h3><table id="sys"><tbody></tbody></table></section>
+  <section class="card full"><h3>Raw <button id="copy" style="margin-left:auto">Copy</button></h3><pre id="raw"></pre></section>
+</main>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+const cls = (ok, warn) => ok ? 'ok' : warn ? 'warn' : 'bad';
+const fmtMs = (ms) => ms < 0 ? '—' : ms < 1500 ? `${ms} ms` : ms < 120000 ? `${(ms / 1000).toFixed(1)} s` : `${(ms / 60000).toFixed(1)} min`;
+const fmtUp = (s) => `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m ${s % 60}s`;
+const iso = (u) => u ? new Date(u * 1000).toISOString().replace('T', ' ').slice(0, 19) + 'Z' : '—';
+const RESET = ['?', 'power-on', 'external', 'software', 'panic', 'int-wdt', 'task-wdt', 'wdt', 'deep-sleep', 'brownout', 'sdio'];
+const STATES = ['PAD', 'BOOST', 'COAST', 'DESCENT', 'LANDED', '?', '?', '—'];
+function rows(id, list) {
+  $(id).tBodies[0].innerHTML = list.filter(Boolean).map(([k, v, c]) => `<tr><td>${esc(k)}</td><td class="${c || ''}">${v}</td></tr>`).join('');
+}
+let paused = false, last = null;
+$('pause').onclick = () => { paused = !paused; $('pause').textContent = paused ? 'Resume' : 'Pause'; };
+$('copy').onclick = () => navigator.clipboard && navigator.clipboard.writeText(JSON.stringify(last, null, 2));
+
+function render(d) {
+  const isBase = d.sys.fw === 'base';
+  $('title').textContent = `Debug — ${isBase ? 'base station' : 'tracker'} (${d.sys.fw} ${d.sys.build})`;
+  const g = d.gps, l = d.link;
+  if (g.sv) { const m = new Map(); for (const s of g.sv) if (!m.has(s.prn) || m.get(s.prn).snr < s.snr) m.set(s.prn, s); g.sv = [...m.values()]; }
+  // ---------- GPS ----------
+  if (isBase) {
+    const fix = g.loc_valid && g.loc_age_ms >= 0 && g.loc_age_ms < 5000;
+    $('gpsBadge').textContent = fix ? `fix · ${g.sats} sats` : g.time_valid ? 'time only, no fix' : g.chars ? 'searching' : 'NO DATA';
+    $('gpsBadge').className = 'pill ' + cls(fix, g.time_valid || g.chars);
+    const tracked = (g.sv || []).filter((s) => s.snr > 0), strong = tracked.filter((s) => s.snr >= 30);
+    rows('gps', [
+      ['NMEA bytes / sentences', `${g.chars} / ${g.passed} ok, ${g.failed} bad checksum`, cls(g.chars && !g.failed, g.chars)],
+      ['Fix', fix ? `yes (age ${fmtMs(g.loc_age_ms)})` : 'no', cls(fix)],
+      ['Satellites used / tracked / in view', `${g.sats} / ${tracked.length} / ${(g.sv || []).length}`, cls(g.sats >= 4, tracked.length >= 4)],
+      ['Strong (≥30 dB-Hz)', strong.length, cls(strong.length >= 4, strong.length >= 2)],
+      ['HDOP', g.hdop.toFixed(1), cls(g.hdop < 2, g.hdop < 5)],
+      ['Position', fix ? `${g.lat.toFixed(6)}, ${g.lon.toFixed(6)} · ${g.alt.toFixed(1)} m` : '—'],
+      ['UTC time', g.time_valid ? iso(g.unix) : 'not valid', cls(g.time_valid)],
+      ['Base position source', `${g.pos_src} (mode ${g.pos_mode})`, cls(g.pos_src === 'gps' || g.pos_src === 'fixed', g.pos_src !== 'none')],
+    ]);
+    $('skyWrap').hidden = !(g.sv && g.sv.length);
+    $('sky').innerHTML = (g.sv || []).slice().sort((a, b) => b.snr - a.snr).map((s) =>
+      `<div class="bar ${s.snr <= 0 ? 'none' : s.snr < 30 ? 'weak' : ''}" style="height:${Math.max(4, Math.min(100, s.snr * 2))}%" title="PRN ${s.prn} el ${s.el}° az ${s.az}° SNR ${s.snr}"><span>${s.prn}</span></div>`).join('');
+  } else {
+    $('gpsBadge').textContent = g.fix3d ? `3D fix · ${g.sats} sats` : g.ok ? 'no fix' : 'GNSS NOT FOUND';
+    $('gpsBadge').className = 'pill ' + cls(g.fix3d, g.ok);
+    rows('gps', [
+      ['Receiver', g.ok ? 'u-blox MAX-M10S (UBX NAV-PVT)' : 'not responding', cls(g.ok)],
+      ['Fix', g.fix3d ? '3D' : 'none', cls(g.fix3d)],
+      ['Satellites', g.sats, cls(g.sats >= 6, g.sats >= 4)],
+      ['Horizontal accuracy', `±${g.hacc_m.toFixed(1)} m`, cls(g.hacc_m < 5, g.hacc_m < 20)],
+      ['Position', `${g.lat.toFixed(6)}, ${g.lon.toFixed(6)} · ${g.alt.toFixed(1)} m`],
+      ['Velocity N/E/D', `${g.vn.toFixed(2)} / ${g.ve.toFixed(2)} / ${g.vd.toFixed(2)} m/s`],
+      ['GPS time', g.time_valid ? `${iso(g.unix)} · iTOW ${g.itow}` : 'not valid', cls(g.time_valid)],
+      ['PPS (last edge)', g.pps_age_ms < 0 ? 'never' : fmtMs(g.pps_age_ms), cls(g.pps_age_ms >= 0 && g.pps_age_ms < 1500, g.pps_age_ms >= 0)],
+      ['Dynamic model / rate', `${g.dyn === 8 ? 'Airborne <4g' : g.dyn} · ${g.rate_hz} Hz`],
+    ]);
+  }
+  // ---------- link ----------
+  const common = [
+    ['Radio', `${l.freq.toFixed(1)} MHz · SF${l.sf} · BW ${l.bw} kHz · CR 4/${l.cr}${l.power != null ? ` · +${l.power} dBm` : ''}`],
+    ['Sync word / airtime (44 B)', `0x${l.sync.toString(16)} · ${l.airtime_ms.toFixed(1)} ms`],
+    ['Last radio status code', l.radio_err, cls(l.radio_err === 0)],
+    l.radio_restarts != null && ['Receiver auto-restarts', l.radio_restarts, cls(!l.radio_restarts, l.radio_restarts < 3)],
+    ['Network key fingerprint', `<code>${esc(l.key_fp)}</code>`],
+  ];
+  if (isBase) {
+    const t = (l.trackers || [])[0];
+    const live = t && t.age_ms >= 0 && t.age_ms < 3000;
+    $('linkBadge').textContent = !t ? 'no trackers' : live ? 'receiving' : 'LOST';
+    $('linkBadge').className = 'pill ' + cls(live, t);
+    rows('link', common.concat([
+      ['Rejected: bad key / replay / other / table full', `${l.bad_tag} / ${l.replay} / ${l.other} / ${l.full}`, cls(!l.bad_tag && !l.other, true)],
+      ['Uplink command', l.cmd_active ? `seq ${l.cmd_seq} · try ${l.cmd_tries}` : 'idle'],
+    ]));
+    $('trkCard').hidden = false;
+    $('trk').tBodies[0].innerHTML = (l.trackers || []).map((t) => `<tr>
+      <td>${esc(t.id)}${t.restored ? ' <span class="muted">(restored)</span>' : ''}</td><td>${t.slot}</td>
+      <td class="${cls(t.age_ms >= 0 && t.age_ms < 1500, t.age_ms < 10000)}">${fmtMs(t.age_ms)}</td><td>${t.rx}</td><td>${t.lost}</td>
+      <td class="${cls(t.loss_pct < 2, t.loss_pct < 10)}">${t.loss_pct.toFixed(1)}%</td>
+      <td class="${cls(t.rssi > -110, t.rssi > -120)}">${t.rssi_min.toFixed(0)} / ${t.rssi.toFixed(0)} / ${t.rssi_max.toFixed(0)} dBm</td>
+      <td class="${cls(t.snr > 0, t.snr > -10)}">${t.snr_min.toFixed(1)} / ${t.snr.toFixed(1)} dB</td>
+      <td>${fmtMs(t.gap_ms)} / ${fmtMs(t.max_gap_ms)}</td>
+      <td class="${cls(t.trk_fix)}">${t.trk_fix ? '3D' : 'no fix'} · ${t.trk_sats} sats · ±${t.trk_hacc} m${t.trk_time ? '' : ' · no time'}</td></tr>`).join('');
+  } else {
+    const okTx = l.tx_fail === 0;
+    $('linkBadge').textContent = `${l.tdma ? 'TDMA' : 'ALOHA'} · ${okTx ? 'TX ok' : 'TX errors'}`;
+    $('linkBadge').className = 'pill ' + cls(l.tdma && okTx, okTx);
+    rows('link', common.concat([
+      ['Packets sent / failed / seq', `${l.tx} / ${l.tx_fail} / ${l.seq}`, cls(!l.tx_fail, l.tx_fail < 5)],
+      ['Timing', `${l.tdma ? 'TDMA (GPS-synced)' : 'ALOHA (no GPS time yet)'} · slot ${l.slot} · frame ${l.frame_ms} ms · slot ${l.slot_ms} ms`, cls(l.tdma, true)],
+      ['Beacon throttle', l.beacon_ms ? `1 per ${l.beacon_ms / 1000} s (landed / low battery)` : 'none (every frame)'],
+      ['Uplink: packets heard / commands / bad tag', `${l.uplink_rx} / ${l.cmd_rx} / ${l.cmd_bad}`],
+      ['Uplink listen windows / last cmd seq', `${l.listen_windows} / ${l.last_cmd_seq}`],
+    ]));
+    if (d.sensors) {
+      const s = d.sensors; $('sensCard').hidden = false;
+      rows('sens', [
+        ['IMU / mag / baro', `${s.imu ? 'ok' : 'FAIL'} / ${s.mag ? (s.magcal ? 'calibrated' : 'uncalibrated') : 'FAIL'} / ${s.baro ? 'ok' : 'FAIL'}`, cls(s.imu && s.baro, s.imu || s.baro)],
+        ['Rates', `IMU ${s.imu_hz.toFixed(0)} Hz · baro ${s.baro_hz.toFixed(0)} Hz`, cls(s.imu_hz > 150 && s.baro_hz > 15, s.imu_hz > 20)],
+        ['Gyro zeroed', s.gyro_zeroed ? 'yes' : 'no (keep still ~2 s)', cls(s.gyro_zeroed, true)],
+        ['|a|', `${s.accel_g.toFixed(2)} g`], ['Tilt from vertical', `${s.tilt.toFixed(1)}°`],
+        ['Flight state', s.state + (s.false_launches ? ` (rejected false launches: ${s.false_launches})` : '')], ['Baro alt above pad / vz', `${s.rel_alt.toFixed(2)} m / ${s.vz.toFixed(2)} m/s`],
+        ['Pressure / pad reference', `${(s.p / 100).toFixed(2)} / ${(s.pad_pa / 100).toFixed(2)} hPa`],
+      ]);
+    }
+    if (d.loop) {
+      const p = d.loop; $('loopCard').hidden = false;
+      rows('loop', [
+        ['Iterations', p.n], ['Worst gap', `${(p.max_gap_us / 1000).toFixed(1)} ms`, cls(p.max_gap_us < 100000, p.max_gap_us < 400000)],
+        ['GNSS / TX+log / web / OLED', `${(p.gnss_us / 1000).toFixed(1)} / ${(p.tx_us / 1000).toFixed(1)} / ${(p.web_us / 1000).toFixed(1)} / ${(p.oled_us / 1000).toFixed(1)} ms`],
+      ]);
+    }
+  }
+  // ---------- system ----------
+  const y = d.sys;
+  rows('sys', [
+    ['Firmware / build', `${y.fw} · ${y.build}`], ['Uptime', fmtUp(y.uptime_s)],
+    ['Last reset reason', RESET[y.reset_reason] || y.reset_reason, cls(y.reset_reason === 1 || y.reset_reason === 3, y.reset_reason !== 9 && y.reset_reason !== 4)],
+    ['Heap free / min', `${(y.heap / 1024).toFixed(0)} / ${(y.heap_min / 1024).toFixed(0)} KB`, cls(y.heap_min > 40000, y.heap_min > 15000)],
+    ['Battery / USB', `${y.bat.toFixed(2)} V / ${y.vbus.toFixed(2)} V`, cls(y.bat > 3.5 || y.vbus > 4.5, y.bat > 3.3)],
+    ['Log', `${y.log_n} / ${y.log_cap} records${y.log_write_max_ms != null ? ` · slowest write ${y.log_write_max_ms} ms · dropped ${y.log_drop}` : ''}`, cls(!y.log_drop, true)],
+    ['WebSocket clients', y.ws_drops != null ? `${y.ws} · dropped msgs ${y.ws_drops} · kicked ${y.ws_kicks}` : y.ws],
+    y.ap_ip != null && ['Wi-Fi', `AP ${y.ap_ip} (${y.ap_clients} clients)${y.sta_ip ? ` · STA ${y.sta_ip} ${y.wifi_rssi} dBm` : ''}`],
+    y.wifi_left_s != null && ['Wi-Fi auto-off', y.wifi_left_s < 0 ? 'never' : `${Math.ceil(y.wifi_left_s / 60)} min`],
+  ]);
+  $('raw').textContent = JSON.stringify(d, null, 2);
+}
+
+async function poll() {
+  if (!paused) {
+    try {
+      const r = await fetch('/api/debug', { cache: 'no-store' });
+      if (r.ok) { last = await r.json(); render(last); $('upd').textContent = new Date().toLocaleTimeString(); $('upd').className = 'pill ok'; }
+      else { $('upd').textContent = `HTTP ${r.status}`; $('upd').className = 'pill bad'; }
+    } catch (e) { $('upd').textContent = 'offline'; $('upd').className = 'pill bad'; }
+  }
+  setTimeout(poll, 1000);
+}
+poll();
+</script>
+</body>
+</html>

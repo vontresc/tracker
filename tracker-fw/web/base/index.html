@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0f14">
+<title>Tracker Base</title>
+<link rel="stylesheet" href="/leaflet.css?v=__BUILD__">
+<link rel="stylesheet" href="/app.css?v=__BUILD__">
+</head>
+<body>
+<header>
+  <div class="brand">Tracker&nbsp;Base</div>
+  <div id="conn" class="pill bad">offline</div>
+  <div id="bsrc" class="pill">base: —</div>
+  <button id="unitsBtn" class="ghost" title="Toggle units">ft</button>
+  <button id="menuBtn" class="ghost" aria-label="Menu">☰</button>
+</header>
+
+<div id="alerts" aria-live="assertive"></div>
+<main>
+  <section id="nav" class="card">
+    <div class="navTop">
+      <select id="trkSel" aria-label="Selected tracker"></select>
+      <span id="age" class="age">—</span>
+    </div>
+    <div class="navGrid">
+      <canvas id="radar" width="320" height="320" aria-label="Radar view"></canvas>
+      <div class="readout">
+        <div><span class="lbl">AZ</span><span id="az" class="big">—</span><span id="cp" class="sub"></span></div>
+        <div><span class="lbl">EL</span><span id="el" class="big">—</span></div>
+        <div><span class="lbl">RANGE</span><span id="rng" class="mid">—</span></div>
+        <div><span class="lbl">GROUND</span><span id="gnd" class="mid">—</span></div>
+        <div><span class="lbl">HEIGHT</span><span id="hgt" class="mid">—</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="mapCard" class="card">
+    <div id="map"></div>
+    <div class="mapBar">
+      <button id="follow" class="ghost on">Follow</button>
+      <button id="cacheBtn" class="ghost" title="Download map tiles around here for offline use">Cache area</button>
+      <a id="geoLink" class="ghost btn" href="#" target="_blank" rel="noopener">Open in Maps</a>
+      <button id="mapClrTrack" class="ghost" title="Erase the track lines drawn in this browser (base log is kept)">Clear tracks</button>
+      <span id="cacheStat" class="muted"></span>
+    </div>
+  </section>
+
+  <section class="card" id="attCard">
+    <h3>Rocket attitude <span id="attNote" class="muted small"></span></h3>
+    <div class="attGrid">
+      <canvas id="rocket3d" width="300" height="300" aria-label="Rocket orientation (3D)"></canvas>
+      <div class="attSide">
+        <canvas id="tiltDial" width="300" height="150" aria-label="Tilt from vertical and lean direction"></canvas>
+        <div class="readout">
+          <div><span class="lbl">TILT</span><span id="attTilt" class="mid">—</span></div>
+          <div><span class="lbl">LEAN TO</span><span id="attLean" class="mid">—</span></div>
+          <div><span class="lbl">SPIN</span><span id="attSpin" class="mid">—</span></div>
+          <div><span class="lbl">STATE</span><span id="attState" class="mid">—</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button type="button" id="trkWifi">Restart tracker Wi-Fi</button>
+      <button type="button" id="trkRearm" class="ghost">Re-arm tracker</button>
+      <button type="button" id="trkOff" class="ghost danger" title="Shut the selected tracker down (refused in flight)">Power off tracker</button>
+      <span id="cmdStat" class="muted small"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h3>Telemetry</h3>
+    <table id="tlm"><tbody></tbody></table>
+  </section>
+
+  <section class="card">
+    <div class="cardHead"><h3>Trackers</h3>
+      <div class="row">
+        <button type="button" id="trkRefresh" class="ghost" title="Ask the base for the current tracker list">Refresh</button>
+        <button type="button" id="trkPrune" class="ghost" title="Remove trackers not heard for 10 s">Remove stale</button>
+        <button type="button" id="trkClear" class="ghost" title="Forget all trackers; live ones reappear with their next packet">Clear list</button>
+      </div></div>
+    <table id="trk" class="list"><thead><tr><th>ID</th><th>Age</th><th>AZ</th><th>Range</th><th>RSSI</th><th>Loss</th></tr></thead><tbody></tbody></table>
+  </section>
+</main>
+
+<dialog id="menu">
+  <form method="dialog" class="menu">
+    <h3>Base station</h3>
+    <div id="baseInfo" class="muted"></div>
+    <h4>Base position</h4>
+    <label>Mode
+      <select id="posMode"><option value="auto">auto (GPS, else fixed)</option><option value="gps">GPS only</option><option value="fixed">fixed only</option></select>
+    </label>
+    <div class="row">
+      <input id="fLat" placeholder="lat" inputmode="decimal">
+      <input id="fLon" placeholder="lon" inputmode="decimal">
+      <input id="fAlt" placeholder="alt m" inputmode="decimal">
+    </div>
+    <div class="row">
+      <button type="button" id="posSet">Set fixed</button>
+      <button type="button" id="posHere">Use GPS now</button>
+      <button type="button" id="posClear" class="ghost">Clear</button>
+    </div>
+    <h4>Network key</h4>
+    <div class="muted small">Fingerprint: <b id="keyFp">—</b> (must match the tracker's)</div>
+    <div class="row"><input id="keyHex" placeholder="32 hex chars" autocomplete="off"><button type="button" id="keySet">Set key</button></div>
+    <h4>Packet log on the base <span id="logInfo" class="muted small"></span></h4>
+    <div class="row">
+      <a class="btn" href="/api/log.csv">CSV</a>
+      <a class="btn" href="/api/log.kml">KML</a>
+      <a class="btn" href="/api/log.gpx">GPX</a>
+      <button type="button" id="logClear" class="ghost">Clear log</button>
+    </div>
+    <h4>This browser's track</h4>
+    <div class="row">
+      <button type="button" id="dlCsv">CSV</button>
+      <button type="button" id="dlKml">KML</button>
+      <button type="button" id="dlGpx">GPX</button>
+      <button type="button" id="clrTrack" class="ghost">Clear track</button>
+      <button type="button" id="lkpClear" class="ghost">Forget last-known</button>
+    </div>
+    <h4>Maintenance</h4>
+    <div class="row"><a class="btn" href="/debug">Debug</a><a class="btn" href="/settings">Wi-Fi settings</a><a class="btn" href="/update">Firmware update</a></div>
+    <p class="muted small">The base keeps every received packet in flash (ring buffer) and each tracker's last-known position across reboots. This browser also keeps its own copy of the track.</p>
+    <menu><button value="close">Close</button></menu>
+  </form>
+</dialog>
+
+<script src="/leaflet.js?v=__BUILD__"></script>
+<script src="/app.js?v=__BUILD__"></script>
+</body>
+</html>
