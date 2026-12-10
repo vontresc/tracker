@@ -19,6 +19,12 @@ void fmtAltitude(double meters, Units u, char* out, size_t n);   // "1234 ft" / 
 void fmtHeight(double meters, Units u, char* out, size_t n);     // signed: "+12 ft" / "-3 m"
 void fmtSpeed(double mps, Units u, char* out, size_t n);         // "12 mph" / "5.4 m/s"
 
+// ---------------- handheld guidance (T-Echo base) ----------------
+// Signed turn from the walker's heading to the target bearing, -180..+180 (+ = turn right).
+double relativeBearing(double targetAzDeg, double headingDeg);
+// Radar ring scale: the first "nice" distance (50 m, 100 m, 200 m, 500 m, 1 km, ...) >= 1.1 * maxM.
+double radarScale(double maxM);
+
 // ---------------- base position (BS-02) ----------------
 enum class PosMode : uint8_t { Auto = 0, GpsOnly = 1, FixedOnly = 2 };
 enum class PosSource : uint8_t { None = 0, GpsLive = 1, GpsStale = 2, Fixed = 3 };

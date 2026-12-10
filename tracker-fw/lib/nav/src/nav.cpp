@@ -50,6 +50,20 @@ void fmtSpeed(double mps, Units u, char* out, size_t n) {
   else snprintf(out, n, "%.1f m/s", mps);
 }
 
+double relativeBearing(double targetAzDeg, double headingDeg) {
+  double d = fmod(targetAzDeg - headingDeg, 360.0);
+  if (d > 180.0) d -= 360.0;
+  if (d <= -180.0) d += 360.0;
+  return d;
+}
+
+double radarScale(double maxM) {
+  static const double kNice[] = {50, 100, 200, 500, 1e3, 2e3, 5e3, 1e4, 2e4, 5e4, 1e5, 2e5, 5e5};
+  double want = maxM * 1.1;
+  for (double v : kNice) if (v >= want) return v;
+  return want;
+}
+
 const char* toString(PosMode m) {
   switch (m) { case PosMode::Auto: return "auto"; case PosMode::GpsOnly: return "gps"; case PosMode::FixedOnly: return "fixed"; }
   return "?";

@@ -89,6 +89,39 @@
 #define BATT_ADC_PIN        PIN_A0 // 1.5M/1M divider on VBAT (RAK19007)
 #define BATT_ADC_MULT       (1.73f * 3.0f / 4096.0f)   // 12-bit, 3.0 V ref -> VBAT (RAK reference code)
 
+#elif defined(BOARD_TECHO_PLUS)
+// ---------------- LilyGO T-Echo Plus (nRF52840 + SX1262 + L76K + 1.54" e-paper) ----------------
+// Pins from variants/LilyGO_T_Echo_Plus/variant.h (Meshtastic t-echo-plus variant).
+#define BOARD_NAME          "T-Echo Plus"
+#define RADIO_IS_SX1262     1
+#define RADIO_SCLK          PIN_SPI_SCK     // 19
+#define RADIO_MISO          PIN_SPI_MISO    // 23
+#define RADIO_MOSI          PIN_SPI_MOSI    // 22
+#define RADIO_CS            (0 + 24)
+#define RADIO_RST           (0 + 25)
+#define RADIO_DIO1          (0 + 20)
+#define RADIO_BUSY          (0 + 17)
+#define RADIO_TCXO_V        1.8f            // DIO3 TCXO (RadioLib falls back to XTAL if absent)
+#define RADIO_MAX_DBM       22
+
+#define GPS_BAUD_DEFAULT    9600            // L76K, NMEA
+#define GPS_PPS             (32 + 4)
+#define GPS_STANDBY         (32 + 2)        // HIGH = awake
+#define GPS_REINIT          (32 + 5)        // LOW = reset
+
+#define EPD_CS              (0 + 30)
+#define EPD_DC              (0 + 28)
+#define EPD_RST             (0 + 2)
+#define EPD_BUSY            (0 + 3)
+#define EPD_BL              (32 + 11)       // front light, HIGH = on
+
+#define BUTTON_PIN          PIN_BUTTON1     // P1.10, active LOW
+#define BUTTON2_PIN         PIN_BUTTON2     // P0.18 side key, active LOW
+#define TOUCH_PIN           PIN_BUTTON_TOUCH// P0.11 touch pad, active LOW
+#define BUZZER_PIN          PIN_BUZZER
+#define BATT_ADC_PIN        PIN_A0
+#define BATT_ADC_MULT       (2.0f * 3.0f / 4096.0f)   // 1:2 divider, 12-bit, 3.0 V ref
+
 #else
-#error "Define BOARD_TBEAM_SUPREME, BOARD_TBEAM_V11 or BOARD_RAK4631"
+#error "Define BOARD_TBEAM_SUPREME, BOARD_TBEAM_V11, BOARD_RAK4631 or BOARD_TECHO_PLUS"
 #endif

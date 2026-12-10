@@ -353,6 +353,7 @@ function onTlm(m) {
 }
 
 function onStats(m) {
+  state.bat = m.bat;
   state.base = m.bsrc !== 'none' ? { lat: m.base_lat, lon: m.base_lon, alt: m.base_alt, src: m.bsrc, mode: m.bmode, sats: m.base_sats } : null;
   if (state.base) { baseMarker.setLatLng([state.base.lat, state.base.lon]); if (!map.hasLayer(baseMarker)) baseMarker.addTo(map).bindTooltip('BASE'); }
   $('baseInfo').textContent = state.base ? `${state.base.src} · ${state.base.lat.toFixed(6)}, ${state.base.lon.toFixed(6)} · ${fmt.alt(state.base.alt)} · mode ${state.base.mode}` : `no position · mode ${m.bmode}`;
@@ -398,7 +399,9 @@ function sendCmd(what) {
 let lastMsgAt = 0, reconnectTimer = 0;
 function setConn(txt, cls) { $('conn').textContent = txt; $('conn').className = 'pill ' + cls; }
 function scheduleReconnect(ms) { clearTimeout(reconnectTimer); reconnectTimer = setTimeout(connect, ms); }
+// window.Transport (set by a page loaded before this script, e.g. the Web Bluetooth page) replaces the WebSocket.
 function connect() {
+  if (window.Transport) { Transport.start(onMsg, setConn); return; }
   clearTimeout(reconnectTimer);
   if (state.ws) { const old = state.ws; state.ws = null; old.onclose = old.onmessage = old.onerror = null; try { old.close(); } catch (e) {} }
   setConn('connecting…', 'warn');
@@ -408,18 +411,19 @@ function connect() {
   ws.onopen = () => { state.wsOk = true; lastMsgAt = Date.now(); setConn('live', 'ok'); send({ cmd: 'stats' }); };
   ws.onerror = () => { try { ws.close(); } catch (e) {} };
   ws.onclose = () => { if (state.ws !== ws) return; state.wsOk = false; setConn('offline', 'bad'); scheduleReconnect(2000); };
-  ws.onmessage = (ev) => {
+  ws.onmessage = (ev) => { let m; try { m = JSON.parse(ev.data); } catch (e) { return; } onMsg(m); };
+}
+function onMsg(m) {
     lastMsgAt = Date.now();
-    let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
     try {
       if (m.type === 'tlm') onTlm(m); else if (m.type === 'stats') onStats(m); else if (m.type === 'alert') onAlert(m);
       else if (m.type === 'err') alert(m.msg);
       else if (m.type === 'ok' && m.key_fp) { $('keyFp').textContent = m.key_fp; $('keyHex').value = ''; }
       else if (m.type === 'cmd') onCmd(m);
+      else if (m.type === 'gps' && window.GpsCard) GpsCard.render($('gpsBody'), GpsCard.fromNmea(m, state.bat));
       else if (m.type === 'trackers') $('cmdStat').textContent = `tracker list: removed ${m.cleared} (${m.mode})`;
     } catch (e) { console.error('ws message', m, e); }
     render();
-  };
 }
 setInterval(() => {
   if (state.wsOk && Date.now() - lastMsgAt > 15000) { state.wsOk = false; setConn('stalled — reconnecting', 'warn'); connect(); }
@@ -428,7 +432,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && (!state.wsOk || Date.now() - lastMsgAt > 5000)) connect();
 });
 window.addEventListener('pageshow', (e) => { if (e.persisted) connect(); });   // back/forward cache restore
-function send(o) { if (state.ws && state.ws.readyState === 1) state.ws.send(JSON.stringify(o)); }
+function send(o) { if (window.Transport) return Transport.send(o); if (state.ws && state.ws.readyState === 1) state.ws.send(JSON.stringify(o)); }
 
 // ---------------- menu actions ----------------
 $('trkWifi').onclick = () => sendCmd('wifi');
@@ -446,6 +450,7 @@ $('posHere').onclick = () => send({ cmd: 'pos', arg: 'here' });
 $('keySet').onclick = () => { const v = $('keyHex').value.trim(); if (v) send({ cmd: 'key', arg: v }); };
 $('posClear').onclick = () => send({ cmd: 'pos', arg: 'clear' });
 $('logClear').onclick = async () => { if (!confirm('Erase the packet log on the base?')) return;
+  if (window.Transport) { Transport.send({ cmd: 'log', arg: 'clear' }); return; }
   const r = await fetch('/api/log/clear', { method: 'POST' }); alert(await r.text()); send({ cmd: 'stats' }); };
 $('lkpClear').onclick = () => { if (confirm('Forget saved last-known positions on the base?')) send({ cmd: 'lkp', arg: 'clear' }); };
 function clearTracks() { for (const t of state.trackers.values()) { t.track = []; if (t.line) t.line.setLatLngs([]); } saveTracks(); }
@@ -519,5 +524,6 @@ $('cacheBtn').onclick = async () => {
 loadTracks();
 animateAttitude();
 setInterval(render, 1000);
+setInterval(() => { if (document.visibilityState === 'visible') send({ cmd: 'gps' }); }, 3000);   // Base GPS card
 connect();
 render();

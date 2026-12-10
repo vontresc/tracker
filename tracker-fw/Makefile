@@ -10,12 +10,17 @@ BASE_PORT    ?= $(firstword $(wildcard /dev/cu.usbserial*))
 # Supreme: if it's already in the ROM bootloader (BOOT+RST), don't try to reset it again.
 TRACKER_BEFORE := $(if $(findstring usbmodem2040,$(TRACKER_PORT)),no_reset,default_reset)
 
-.PHONY: build test tracker base hw-tracker hw-base mon-tracker mon-base ports clean keys
+# T-Echo Plus handheld base: nRF52 UF2 bootloader, nrfutil DFU over USB (1200-bps touch)
+TECHO_PORT   ?= $(firstword $(wildcard /dev/cu.usbmodem*))
+
+.PHONY: build test tracker base techo mon-techo hw-tracker hw-base mon-tracker mon-base ports clean keys
 keys:         ; @./tools/gen_netkey.sh
 build: keys   ; pio run
 test:         ; pio test -e native
 tracker: keys ; PLATFORMIO_UPLOAD_FLAGS="--before=$(TRACKER_BEFORE)" pio run -e tracker -t upload --upload-port $(TRACKER_PORT)
 base: keys    ; pio run -e base -t upload --upload-port $(BASE_PORT)
+techo: keys   ; pio run -e base_techo -t upload --upload-port $(TECHO_PORT)
+mon-techo:    ; pio device monitor -p $(TECHO_PORT) -b 115200
 hw-tracker:   ; PLATFORMIO_UPLOAD_FLAGS="--before=$(TRACKER_BEFORE)" pio run -e hwtest_tracker -t upload --upload-port $(TRACKER_PORT)
 hw-base:      ; pio run -e hwtest_base -t upload --upload-port $(BASE_PORT)
 mon-tracker:  ; pio device monitor -p $(TRACKER_PORT) -b 115200

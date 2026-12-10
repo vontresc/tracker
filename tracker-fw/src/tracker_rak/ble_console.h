@@ -16,7 +16,8 @@
 namespace ble {
 constexpr uint16_t kAdvMinutes = 10;
 
-void begin(const char* name, uint16_t id);
+// Advertised name is "<prefix>-<id hex>" (tracker: "Tracker-0002"; T-Echo base: "TrackerBase-XXXX").
+void begin(const char* name, uint16_t id, const uint8_t netkey[16], const char* prefix = "Tracker");
 void loop();                               // advertising timeout, flight lock-out
 void advertise(bool on);
 bool advertising();

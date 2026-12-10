@@ -513,6 +513,11 @@ static void handleCommand(String c) {
          (unsigned long)gps.passedChecksum(), gps.location.isValid(), (unsigned long)gps.location.age(),
          (unsigned long)(gps.satellites.isValid() ? gps.satellites.value() : 0), gps.hdop.isValid() ? gps.hdop.hdop() : 99.9,
          gps.altitude.isValid(), gps.date.isValid(), gps.time.isValid(), gps.location.lat(), gps.location.lng());
+    s_outLen--;                           // reopen the object: append the GPGSV sky view for the GPS card
+    outf(",\"sv\":[");
+    for (int i = 0; i < s_svN && i < 16; i++)
+      outf("%s{\"prn\":%d,\"el\":%d,\"snr\":%d}", i ? "," : "", s_sv[i].prn, s_sv[i].el, s_sv[i].snr);
+    outf("]}");
     outEnd();
   } else if (cmd == "stats") {
     emitStats();

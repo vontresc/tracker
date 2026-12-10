@@ -4,7 +4,7 @@
 #pragma once
 #include <Arduino.h>
 
-#if defined(BOARD_RAK4631)
+#if defined(ARDUINO_ARCH_NRF52)
 #include <InternalFileSystem.h>
 using namespace Adafruit_LittleFS_Namespace;
 
@@ -54,6 +54,7 @@ class KvStore {
     getBytes(k, out, l); out[l] = 0; return l;
   }
   size_t putString(const char* k, const char* v) { return putBytes(k, v, strlen(v)); }
+  bool remove(const char* k) { const char* p = path(k); return InternalFS.exists(p) && InternalFS.remove(p); }
 
  private:
   const char* path(const char* k) { snprintf(p_, sizeof p_, "/kv/%s.%s", ns_, k); return p_; }

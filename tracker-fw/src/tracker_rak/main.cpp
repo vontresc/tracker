@@ -14,6 +14,8 @@ using namespace Adafruit_LittleFS_Namespace;
 #include "flog.h"
 #include "flog_export.h"
 #include "flog_iflash.h"
+#include "cfgstore.h"
+#include "keyhex.h"
 #include "kvstore.h"
 #include "netkey.h"
 #include "proto.h"
@@ -21,6 +23,7 @@ using namespace Adafruit_LittleFS_Namespace;
 #include "ubx_port.h"
 #include "../tracker/sensors.h"
 #include "ble_console.h"
+#include "navdb.h"
 
 // ---------------- persistent config ----------------
 struct TrackerCfg {
@@ -40,29 +43,45 @@ static constexpr const char* kCfgNs = "trkcfg";
 static const char* kProfileNames[] = {"fast", "normal", "long"};
 static const uint8_t kProfileSf[] = {7, 9, 10};
 
-static void loadCfg() {
-  KvStore p; p.begin(kCfgNs, true);
-  cfg.id = p.getUShort("id", cfg.id);
-  cfg.slot = p.getUChar("slot", cfg.slot) & 3;
-  p.getString("name", cfg.name, sizeof cfg.name);
-  if (!cfg.name[0]) strcpy(cfg.name, "rocket");
-  cfg.freqMHz = p.getFloat("freq", cfg.freqMHz);
-  cfg.profile = min<uint8_t>(p.getUChar("prof", cfg.profile), 2);
-  cfg.powerDbm = constrain(p.getChar("pwr", cfg.powerDbm), 2, RADIO_MAX_DBM);
-  cfg.rateHz = p.getUChar("rate", cfg.rateHz) == 1 ? 1 : 2;
-  cfg.dynModel = p.getUChar("dyn", cfg.dynModel);
-  cfg.declDeg = p.getFloat("decl", cfg.declDeg);
-  cfg.noseAxis = p.getUChar("nose", cfg.noseAxis) % 6;
-  p.end();
+// Settings live in cfgstore (two dedicated flash pages, CRC + A/B), NOT InternalFS: see lib/board/src/cfgstore.h.
+// The network key is stored in the same record so the two can never disagree.
+#pragma pack(push, 4)
+struct StoredCfg { TrackerCfg c; uint8_t key[proto::kKeyLen]; };
+#pragma pack(pop)
+static constexpr uint16_t kCfgVersion = 1;
+static uint8_t key[proto::kKeyLen];
+static bool s_cfgFromStore = false;
+
+static void sanitizeCfg() {
+  cfg.slot &= 3; cfg.name[sizeof cfg.name - 1] = 0; if (!cfg.name[0]) strcpy(cfg.name, "rocket");
+  if (!(cfg.freqMHz >= 919.0f && cfg.freqMHz <= 926.0f)) cfg.freqMHz = LORA_FREQ_MHZ;
+  cfg.profile = min<uint8_t>(cfg.profile, 2);
+  cfg.powerDbm = constrain(cfg.powerDbm, 2, RADIO_MAX_DBM);
+  cfg.rateHz = cfg.rateHz == 1 ? 1 : 2;
+  if (!(cfg.declDeg >= -30 && cfg.declDeg <= 30)) cfg.declDeg = -2.5f;
+  cfg.noseAxis %= 6;
   if (cfg.profile == 2) cfg.rateHz = 1;   // SF10 doesn't fit a 110 ms slot at 2 Hz
 }
-static void saveCfg() {
-  KvStore p; p.begin(kCfgNs, false);
-  p.putUShort("id", cfg.id); p.putUChar("slot", cfg.slot); p.putString("name", cfg.name);
-  p.putFloat("freq", cfg.freqMHz); p.putUChar("prof", cfg.profile); p.putChar("pwr", cfg.powerDbm);
-  p.putUChar("rate", cfg.rateHz); p.putUChar("dyn", cfg.dynModel); p.putFloat("decl", cfg.declDeg);
-  p.putUChar("nose", cfg.noseAxis);
-  p.end();
+
+static bool saveCfg() {
+  StoredCfg s; s.c = cfg; memcpy(s.key, key, sizeof key);
+  bool ok = cfgstore::save(&s, sizeof s, kCfgVersion);
+  if (!ok) Serial.println("[cfg] SAVE FAILED (flash) - settings will revert on reboot");
+  return ok;
+}
+
+static void loadCfg() {
+  StoredCfg s;
+  if (cfgstore::load(&s, sizeof s, kCfgVersion)) {
+    cfg = s.c; memcpy(key, s.key, sizeof key); s_cfgFromStore = true;
+  } else {
+    keyhex::parse(NETKEY_HEX, key);                 // build default
+    // No migration from the old InternalFS keys: that filesystem was the corrupted one (reads could hang).
+    sanitizeCfg();
+    Serial.println("[cfg] no stored settings: using defaults (set id/slot/name, they persist from now on)");
+    saveCfg();
+  }
+  sanitizeCfg();
 }
 
 // ---------------- TDMA (same frame as the T-Beam tracker) ----------------
@@ -72,7 +91,6 @@ static constexpr uint32_t kGuardMs = 10;
 static constexpr float kLowBattV = 3.3f;
 
 static ubx::Port gnss;
-static uint8_t key[proto::kKeyLen];
 static bool gnssOk = false, radioOk = false;
 static proto::Telemetry tlm;
 static uint32_t txCount = 0, txFail = 0, lastTxFrame = UINT32_MAX, lastPrintMs = 0;
@@ -95,6 +113,35 @@ static flog::IFlashStore s_store;   // RAK4631 has no external flash: use spare 
 static flog::Ring s_ring;
 static bool s_logOk = false;
 static uint32_t s_logLastFlush = 0;
+// Records are queued in RAM and written in one batch (one InternalFS lock, one page program) every
+// kLogBatchMs, right after a NAV-PVT frame so the stall lands in the GNSS idle gap (see loop()). Writing each
+// record straight to flash rewrote the cached 4 KB page twice a second and stalled the loop long enough to
+// overrun the GNSS UART (2026-12-08: 19 of 20 NAV-PVT frames failed their checksum). Cost: on power loss
+// up to kLogBatchMs of the newest records are lost.
+static constexpr uint8_t  kLogQ = 24;
+static constexpr uint32_t kLogBatchMs = 5000;
+static flog::TlmRec s_logQ[kLogQ];
+static uint8_t  s_logQn = 0;
+static uint32_t s_logDrainLastMs = 0, s_logDrainMaxMs = 0, s_logQDropped = 0, s_logDrains = 0;
+static bool s_logPaused = false;   // diagnostics: "log pause" stops flash writes (records are dropped)
+// Each call does at most ~one flash page erase+program (~130 ms) so it fits in the ~400 ms gap between two
+// NAV-PVT frames: queued records + their data page, OR (header only, every kLogHeaderMs) the ring header.
+// final = shutdown / export: commit everything now.
+static constexpr uint32_t kLogHeaderMs = 30000;
+static uint32_t s_logHdrAt = 0;
+static void drainLog(bool final = true) {
+  if (!s_logOk || s_logPaused) { s_logQn = 0; return; }
+  uint32_t t0 = millis(); s_logDrains++;
+  s_store.beginBatch();
+  bool hdrStep = !final && s_store.headerDirty() && millis() - s_logHdrAt > kLogHeaderMs;
+  if (!hdrStep) { for (uint8_t i = 0; i < s_logQn; i++) s_ring.append(&s_logQ[i]); s_logQn = 0; }
+  if (final || hdrStep) { s_ring.flush(); s_logHdrAt = millis(); }   // header (+ data page if final)
+  else s_store.flushData();                                          // queued records only
+  s_store.endBatch();
+  s_logLastFlush = millis();
+  s_logDrainLastMs = s_logLastFlush - t0;
+  if (s_logDrainLastMs > s_logDrainMaxMs) s_logDrainMaxMs = s_logDrainLastMs;
+}
 
 static flog::TlmRec toRec(const proto::Telemetry& t) {
   flog::TlmRec r{};
@@ -126,7 +173,7 @@ static void beginLog() {
 
 static void dumpLog(flog::Format f, Print& out) {
   if (!s_logOk) { out.println("{\"type\":\"err\",\"msg\":\"log unavailable\"}"); return; }
-  s_ring.flush();
+  drainLog();
   flog::Exporter ex(f, cfg.name);
   char buf[512]; size_t n;
   n = ex.header(buf, sizeof buf); out.write(buf, n);
@@ -143,7 +190,7 @@ static void logChunk(flog::Format f, uint32_t from, uint32_t cnt, Print& out) {
   static flog::Format exFmt = flog::Format::Csv;
   char buf[512]; size_t n;
   if (from == 0 || !ex || exFmt != f) {
-    s_ring.flush();
+    drainLog();
     delete ex; ex = new flog::Exporter(f, cfg.name); exFmt = f;
     n = ex->header(buf, sizeof buf); out.write(buf, n);
   }
@@ -168,8 +215,8 @@ static bool beginGnss() {
   return true;
 }
 
-static void readGnss() {
-  if (!gnssOk || !gnss.poll()) return;
+static bool readGnss() {
+  if (!gnssOk || !gnss.poll()) return false;
   const auto& p = gnss.pvt();
   tlm.fix3d     = (p.fixType == 3 || p.fixType == 4) && p.gnssFixOk;
   tlm.timeValid = p.timeValid;
@@ -183,6 +230,7 @@ static void readGnss() {
   uint32_t u = ubx::unixTime(p);
   if (u) { s_unixS = u; s_unixAtMs = millis(); }
   sensors::setGps(tlm.fix3d, tlm.altMslM, -tlm.velD);
+  return true;
 }
 
 static sensors::Snapshot s_snap;
@@ -295,11 +343,104 @@ static void checkPressTwicePowerOff() {
   if (s_pwrArmTimer) xTimerStart(s_pwrArmTimer, 0); else NRF_POWER->GPREGRET2 = 0;
 }
 
+// ---------------- GNSS database (navdb.h) ----------------
+// Saved ~2 min after the first 3D fix of a session (ephemeris for every satellite in view by then), then every
+// 30 min, and at power-off. Never in flight: a dump floods the UART for several seconds.
+static bool s_hadFix = false;
+static uint32_t s_firstFixMs = 0, s_navDbSavedMs = 0;
+static constexpr uint32_t kNavDbFirstMs = 120000, kNavDbEveryMs = 30UL * 60 * 1000;
+static navdb::Meta navMeta() {
+  return {nowUnix(), (int32_t)lround(tlm.latDeg * 1e7), (int32_t)lround(tlm.lonDeg * 1e7), (int32_t)lround(tlm.altMslM * 100.0f)};
+}
+static bool onGround() { return tlm.state == proto::FlightState::Pad || tlm.state == proto::FlightState::Landed; }
+static bool saveNavDb(bool now) {
+  if (!gnssOk || !s_hadFix) return false;
+  s_navDbSavedMs = millis();
+  return now ? navdb::saveNow(navMeta()) : navdb::startDump(navMeta());
+}
+static void navDbLoop(bool gap) {
+  if (tlm.fix3d && !s_hadFix) { s_hadFix = true; s_firstFixMs = millis(); }
+  if (gnssOk && s_hadFix && tlm.fix3d && onGround() && !navdb::busy() && !navdb::restoring()) {
+    bool first = !s_navDbSavedMs && millis() - s_firstFixMs > kNavDbFirstMs;
+    bool again = s_navDbSavedMs && millis() - s_navDbSavedMs > kNavDbEveryMs;
+    if (first || again) saveNavDb(false);
+  }
+  navdb::loop(gap);
+}
+
+// ---------------- on-board time-to-first-fix test ("ttff start [cycles]") ----------------
+// Runs unattended on battery so it can be done outside without a cable: each trial waits until the fix is
+// good (>= 6 sats for 60 s), resets the GNSS engine and times the next 3D fix. One cycle = hot, cold,
+// cold + database restore. Results stay in RAM until reboot; read them with "ttff" (USB or Bluetooth).
+enum class TtKind : uint8_t { Hot, Cold, ColdRestore };
+static const char* kTtName[] = {"hot", "cold", "cold+restore"};
+struct TtResult { uint8_t kind; uint16_t secs; uint8_t sats; uint16_t haccDm; bool fixed; };
+static constexpr uint8_t kTtMax = 15;
+static constexpr uint32_t kTtSettleMs = 60000, kTtLimitMs = 300000, kTtWaitMaxMs = 20UL * 60 * 1000;
+static TtResult s_tt[kTtMax];
+static uint8_t s_ttN = 0, s_ttTotal = 0;
+static enum class TtSt : uint8_t { Off, Settle, Reset, Run } s_ttSt = TtSt::Off;
+static uint32_t s_ttAt = 0, s_ttGoodSince = 0;
+static bool s_ttLost = false;
+static char s_ttMsg[48] = "";
+static TtKind ttKind() { return (TtKind)(s_ttN % 3); }
+static void ttStart(uint8_t cycles) {
+  s_ttN = 0; s_ttTotal = min<uint8_t>(kTtMax, cycles * 3); s_ttSt = TtSt::Settle; s_ttAt = millis(); s_ttGoodSince = 0;
+  snprintf(s_ttMsg, sizeof s_ttMsg, "waiting for a good fix");
+}
+static void ttLoop() {
+  if (s_ttSt == TtSt::Off) return;
+  bool good = tlm.fix3d && tlm.sats >= 6;
+  switch (s_ttSt) {
+    case TtSt::Off: break;
+    case TtSt::Settle:
+      if (!good) { s_ttGoodSince = 0; if (millis() - s_ttAt > kTtWaitMaxMs) { s_ttSt = TtSt::Off; snprintf(s_ttMsg, sizeof s_ttMsg, "stopped: no good fix for 20 min"); } break; }
+      if (!s_ttGoodSince) s_ttGoodSince = millis();
+      if (millis() - s_ttGoodSince < kTtSettleMs || navdb::busy() || navdb::restoring()) break;
+      if (ttKind() == TtKind::ColdRestore && !s_navDbSavedMs) { saveNavDb(false); break; }   // need a saved image first
+      {
+        uint8_t rst[4] = {0, 0, 0x02, 0x00};
+        if (ttKind() != TtKind::Hot) rst[0] = rst[1] = 0xFF;   // cold: clear ephemeris, almanac, position, time
+        gnss.send(ubx::kClsCfg, ubx::kIdRst, rst, sizeof rst);
+      }
+      s_ttAt = millis(); s_ttLost = false; s_ttSt = TtSt::Reset;
+      snprintf(s_ttMsg, sizeof s_ttMsg, "trial %u/%u: %s", s_ttN + 1, s_ttTotal, kTtName[(int)ttKind()]);
+      break;
+    case TtSt::Reset:                                // let the engine restart, then (maybe) restore
+      if (millis() - s_ttAt < 1500) break;
+      ubx::setupTracker(gnss, cfg.dynModel, cfg.rateHz);
+      if (ttKind() == TtKind::ColdRestore) navdb::startRestore();
+      s_ttSt = TtSt::Run;
+      break;
+    case TtSt::Run: {
+      if (!tlm.fix3d) s_ttLost = true;
+      uint32_t el = millis() - s_ttAt;
+      bool fixed = s_ttLost && tlm.fix3d && tlm.sats >= 4;
+      if (fixed || el > kTtLimitMs) {
+        s_tt[s_ttN] = {(uint8_t)ttKind(), (uint16_t)(el / 1000), tlm.sats, (uint16_t)min(65535.0f, tlm.hAccM * 10), fixed};
+        Serial.printf("[ttff] %s: %s after %lu s\n", kTtName[(int)ttKind()], fixed ? "fix" : "NO fix", (unsigned long)(el / 1000));
+        if (++s_ttN >= s_ttTotal) { s_ttSt = TtSt::Off; snprintf(s_ttMsg, sizeof s_ttMsg, "done"); }
+        else { s_ttSt = TtSt::Settle; s_ttAt = millis(); s_ttGoodSince = 0; snprintf(s_ttMsg, sizeof s_ttMsg, "waiting for a good fix"); }
+      }
+      break;
+    }
+  }
+}
+static void ttReport(Print& out) {
+  out.printf("{\"type\":\"ttff\",\"running\":%d,\"msg\":\"%s\",\"done\":%u,\"of\":%u,\"results\":[",
+             s_ttSt != TtSt::Off, s_ttMsg, s_ttN, s_ttTotal);
+  for (uint8_t i = 0; i < s_ttN; i++)
+    out.printf("%s{\"kind\":\"%s\",\"s\":%u,\"fix\":%d,\"sats\":%u,\"hacc\":%.1f}", i ? "," : "", kTtName[s_tt[i].kind],
+               s_tt[i].secs, s_tt[i].fixed, s_tt[i].sats, s_tt[i].haccDm / 10.0f);
+  out.print("]}\n");
+}
+
 static void powerOffNow() {
   Serial.println("[power] off: flushing log, System OFF (press RST or replug to wake)");
   if (s_pwrArmTimer) xTimerStop(s_pwrArmTimer, 0);
   setPwrArm(false);                              // the wake-up press must boot normally
-  if (s_logOk) s_ring.flush();
+  drainLog();
+  saveNavDb(true);                               // GNSS database -> flash: the next power-up starts warm
   radio_link::standby();
   ble::advertise(false);
   digitalWrite(SENSOR_RAIL_EN, LOW);            // 3V3_S off: GPS + sensors
@@ -357,10 +498,23 @@ static void handleCommand(String c, Print& out, bool fromUsb) {
   if (cmd == "cfg") printCfg(out);
   else if (cmd == "set") handleSet(arg, out);
   else if (cmd == "key") {
-    if (arg == "reset") netkey::resetToBuildDefault(key);
-    else if (arg.length() && !netkey::set(arg.c_str(), key)) { err(out, "key: 32 hex chars | reset"); return; }
+    uint8_t nk[proto::kKeyLen];
+    if (arg == "reset") { keyhex::parse(NETKEY_HEX, nk); memcpy(key, nk, sizeof key); saveCfg(); }
+    else if (arg.length()) {
+      if (!keyhex::parse(arg.c_str(), nk)) { err(out, "key: 32 hex chars | reset"); return; }
+      memcpy(key, nk, sizeof key); saveCfg();
+    }
     char fp[9]; netkey::fingerprint(key, fp); out.printf("{\"type\":\"ok\",\"key_fp\":\"%s\"}\n", fp);
   } else if (cmd == "rearm") { sensors::rearm(); tlm.state = proto::FlightState::Pad; out.println("{\"type\":\"ok\",\"state\":\"PAD\"}"); }
+  else if (cmd == "accel") {             // raw accel (g) + which body axis points up: for setting `nose`
+    const auto im = sensors::get();
+    float g0 = 9.80665f, v[3] = {im.ax / g0, im.ay / g0, im.az / g0};
+    int best = 0; for (int i = 1; i < 3; i++) if (fabsf(v[i]) > fabsf(v[best])) best = i;
+    const char* up[3][2] = {{"+X", "-X"}, {"+Y", "-Y"}, {"+Z", "-Z"}};
+    out.printf("{\"type\":\"accel\",\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"g\":%.3f,\"up_axis\":\"%s\",\"up_frac\":%.2f,\"nose\":\"%s\",\"pitch\":%.1f,\"tilt\":%.1f}\n",
+               v[0], v[1], v[2], im.accelG, up[best][v[best] < 0], fabsf(v[best]) / fmaxf(im.accelG, 0.01f),
+               flight::axisName((flight::Axis)cfg.noseAxis), im.pitch, im.tilt);
+  }
   else if (cmd == "status" || cmd == "imu") {
     // The nRF52 core's printf uses a 256-byte buffer: build the line in parts.
     const auto im = sensors::get();
@@ -377,14 +531,82 @@ static void handleCommand(String c, Print& out, bool fromUsb) {
                   (unsigned long)s_cmdRx, (unsigned long)s_cmdBad, (unsigned long)(s_logOk ? s_ring.count() : 0),
                   (unsigned long)gnss.parser().badChecksums());
     out.write(b, n);
+  } else if (cmd == "gnss" && arg == "cfg") {   // diagnostics: SBAS and constellation config (raw UBX payloads)
+    static uint8_t b[ubx::kMaxPayload];
+    for (int k = 0; k < 2; k++) {
+      uint8_t id = k ? 0x3E : 0x16;               // CFG-GNSS, CFG-SBAS
+      gnss.send(ubx::kClsCfg, id, nullptr, 0);
+      int n = gnss.waitFor(ubx::kClsCfg, id, 1500, b, sizeof b);
+      out.printf("{\"type\":\"gnss_cfg\",\"msg\":\"%s\",\"len\":%d,\"hex\":\"", k ? "CFG-GNSS" : "CFG-SBAS", n);
+      for (int i = 0; i < n && i < 120; i++) out.printf("%02x", b[i]);
+      out.print("\"}\n");
+    }
+  } else if (cmd == "ttff") {
+    if (arg.startsWith("start")) { int c = arg.length() > 6 ? arg.substring(6).toInt() : 2; ttStart(c < 1 ? 1 : c > 5 ? 5 : c); }
+    else if (arg == "stop") { s_ttSt = TtSt::Off; snprintf(s_ttMsg, sizeof s_ttMsg, "stopped"); }
+    ttReport(out);
+  } else if (cmd == "gnss" && arg == "db") {
+    navdb::status(out);
+  } else if (cmd == "gnss" && arg == "save") {      // dump the receiver database to flash now (blocking, ~5-10 s)
+    if (!s_hadFix) { err(out, "no fix yet this session: nothing worth saving"); return; }
+    bool ok = saveNavDb(true); navdb::status(out); (void)ok;
+  } else if (cmd == "gnss" && arg == "restore") {   // re-send the saved database (test after "gnss cold")
+    navdb::startRestore(); navdb::status(out);
+  } else if (cmd == "gnss" && (arg == "cold" || arg == "hot")) {
+    // CFG-RST, resetMode 2 = controlled restart of the GNSS engine only (configuration kept, no ACK).
+    // cold: clear all battery-backed nav data (ephemeris, almanac, position, time); hot: clear nothing.
+    uint8_t rst[4] = {(uint8_t)(arg == "cold" ? 0xFF : 0x00), (uint8_t)(arg == "cold" ? 0xFF : 0x00), 0x02, 0x00};
+    gnss.send(ubx::kClsCfg, ubx::kIdRst, rst, sizeof rst);
+    s_reconfigGnss = true;                // re-apply UBX-only output / rate / dyn model after it restarts
+    out.printf("{\"type\":\"ok\",\"gnss\":\"%s start\"}\n", arg.c_str());
+  } else if (cmd == "gnss") {
+    // Receiver diagnostics for the Bluetooth page. Non-blocking: prints the NAV-SAT / MON-HW replies cached
+    // from the previous request and asks for fresh ones (poll every few seconds; the first reply has no sats).
+    const auto& v = gnss.pvt();
+    char b[300]; int n;
+    n = snprintf(b, sizeof b, "{\"type\":\"gnss\",\"pvt_n\":%lu,\"ck_err\":%lu,\"date\":\"%04u-%02u-%02u\",\"time\":\"%02u:%02u:%02u\","
+                 "\"date_ok\":%d,\"time_ok\":%d,\"resolved\":%d,\"fix_type\":%u,\"fix_ok\":%d,\"num_sv\":%u,\"hacc_m\":%.1f,\"vacc_m\":%.1f,"
+                 "\"rate_hz\":%u,\"dyn\":%u",
+                 (unsigned long)gnss.pvtCount(), (unsigned long)gnss.parser().badChecksums(), v.year, v.month, v.day,
+                 v.hour, v.minute, v.second, v.dateValid, v.timeValid, v.fullyResolved, v.fixType, v.gnssFixOk, v.numSv,
+                 v.hAccM, v.vAccM, cfg.rateHz, cfg.dynModel);
+    out.write(b, n);
+    uint16_t hl; const uint8_t* h = gnss.hw(hl);
+    if (hl >= 60 && gnss.hwAgeMs() < 15000) {
+      static const char* aS[] = {"init", "unknown", "ok", "short", "open"};
+      static const char* aP[] = {"off", "on", "unknown"};
+      n = snprintf(b, sizeof b, ",\"noise\":%u,\"agc\":%u,\"ant\":\"%s\",\"ant_power\":\"%s\",\"jam\":%u",
+                   h[16] | h[17] << 8, h[18] | h[19] << 8, h[20] < 5 ? aS[h[20]] : "?", h[21] < 3 ? aP[h[21]] : "?", h[45]);
+      out.write(b, n);
+    }
+    uint16_t sl; const uint8_t* q0 = gnss.sat(sl);
+    if (sl >= 8 && gnss.satAgeMs() < 15000) {
+      int ns = q0[5], seen = 0, used = 0;
+      out.print(",\"sv\":[");
+      for (int i = 0; i < ns && 8 + 12 * i + 12 <= sl; i++) {
+        const uint8_t* q = q0 + 8 + 12 * i;
+        uint32_t fl = q[8] | q[9] << 8 | q[10] << 16 | (uint32_t)q[11] << 24;
+        if (!q[2]) continue;                         // no signal on this channel
+        bool u = fl & 0x08; seen++; used += u;
+        n = snprintf(b, sizeof b, "%s[\"%c%u\",%u,%d,%d]", seen > 1 ? "," : "", "GSEBIQRN"[q[0] & 7], q[1], q[2], (int8_t)q[3], u);
+        out.write(b, n);
+      }
+      n = snprintf(b, sizeof b, "],\"channels\":%d,\"with_signal\":%d,\"used\":%d", ns, seen, used);
+      out.write(b, n);
+    }
+    out.print("}\n");
+    gnss.requestDiag();
   } else if (cmd == "log") {
-    if (arg == "clear") { if (s_logOk) s_ring.clear(); }
+    if (arg == "clear") { s_logQn = 0; if (s_logOk) s_ring.clear(); }
+    else if (arg == "pause" || arg == "resume") s_logPaused = arg == "pause";
     else if (arg == "csv") { dumpLog(flog::Format::Csv, out); return; }
     else if (arg == "kml") { dumpLog(flog::Format::Kml, out); return; }
     else if (arg == "gpx") { dumpLog(flog::Format::Gpx, out); return; }
-    out.printf("{\"type\":\"log\",\"ok\":%d,\"count\":%lu,\"capacity\":%lu,\"session\":%lu}\n", s_logOk,
+    out.printf("{\"type\":\"log\",\"ok\":%d,\"count\":%lu,\"capacity\":%lu,\"session\":%lu,\"queued\":%u,\"dropped\":%lu,"
+               "\"drain_last_ms\":%lu,\"drain_max_ms\":%lu,\"drains\":%lu,\"paused\":%d}\n", s_logOk,
                   (unsigned long)(s_logOk ? s_ring.count() : 0), (unsigned long)(s_logOk ? s_ring.capacity() : 0),
-                  (unsigned long)(s_logOk ? s_ring.session() : 0));
+                  (unsigned long)(s_logOk ? s_ring.session() : 0), s_logQn, (unsigned long)s_logQDropped,
+                  (unsigned long)s_logDrainLastMs, (unsigned long)s_logDrainMaxMs, (unsigned long)s_logDrains, s_logPaused);
   } else if (cmd == "logx") {           // chunked export for the Bluetooth page: logx <csv|kml|gpx> <from> <count>
     char f[4] = ""; unsigned long from = 0, cnt = 0;
     if (sscanf(arg.c_str(), "%3s %lu %lu", f, &from, &cnt) != 3 || cnt == 0 || cnt > 200) { err(out, "logx <csv|kml|gpx> <from> <1-200>"); return; }
@@ -396,22 +618,17 @@ static void handleCommand(String c, Print& out, bool fromUsb) {
     else if (arg == "forget" && fromUsb) ble::forget();
     else if (arg == "pin" && fromUsb) { out.printf("{\"type\":\"ble\",\"pin\":\"%s\"}\n", ble::pin()); return; }
     out.printf("{\"type\":\"ble\",\"adv\":%d,\"connected\":%d,\"name\":\"%s\"}\n", ble::advertising(), ble::connected(), ble::name());
-  } else if (cmd == "fsls") {           // debug: list InternalFS (settings, key, bonds)
-    static void (*walk)(const char*, Print&, int) = nullptr;
-    walk = [](const char* dir, Print& o, int depth) {
-      File d = InternalFS.open(dir, FILE_O_READ);
-      if (!d) { o.printf("  (cannot open %s)\n", dir); return; }
-      for (File e = d.openNextFile(); e; e = d.openNextFile()) {
-        char p[64]; snprintf(p, sizeof p, "%s%s%s", dir, strcmp(dir, "/") ? "/" : "", e.name());
-        o.printf("  %s%s  %lu B\n", p, e.isDirectory() ? "/" : "", (unsigned long)e.size());
-        bool isDir = e.isDirectory(); e.close();
-        if (isDir && depth < 3) walk(p, o, depth + 1);
-      }
-      d.close();
-    };
-    out.println("InternalFS:"); walk("/", out, 0);
-  } else if (cmd == "poweroff") { powerOffNow();
-  } else if (cmd == "reboot") { Serial.flush(); delay(300); NVIC_SystemReset(); }
+  } else if (cmd == "fsformat" && fromUsb) {   // wipe InternalFS (Bluetooth bonds only now); settings are elsewhere
+    out.println("{\"type\":\"ok\",\"msg\":\"formatting InternalFS (Bluetooth pairings are erased)...\"}");
+    bool ok = InternalFS.format();
+    out.printf("{\"type\":\"fsformat\",\"ok\":%d,\"msg\":\"re-pair Bluetooth devices; rebooting\"}\n", ok);
+    Serial.flush(); delay(300); NVIC_SystemReset();
+  } else if (cmd == "cfgstore") {       // diagnostics: both settings pages
+    cfgstore::Info i = cfgstore::info(sizeof(StoredCfg), kCfgVersion);
+    out.printf("{\"type\":\"cfgstore\",\"A\":%d,\"seqA\":%lu,\"B\":%d,\"seqB\":%lu,\"active\":\"%s\",\"saves\":%lu,\"errors\":%lu,\"from_store\":%d}\n",
+               i.okA, (unsigned long)i.seqA, i.okB, (unsigned long)i.seqB, i.active == 0 ? "A" : i.active == 1 ? "B" : "none",
+               (unsigned long)i.saves, (unsigned long)i.errors, s_cfgFromStore);
+  } else if (cmd == "reboot") { drainLog(); Serial.flush(); delay(300); NVIC_SystemReset(); }
   else err(out, "cmds: cfg | set <k> <v> | status | rearm | key <hex>|reset | log [clear|csv|kml|gpx] | logx | ble [on|off|pin|forget] | poweroff | reboot");
 }
 
@@ -433,21 +650,37 @@ void setup() {
   pinMode(GPS_PPS, INPUT);
   attachInterrupt(digitalPinToInterrupt(GPS_PPS), onPps, RISING);
   gnssOk = beginGnss();
+  if (gnssOk) { navdb::begin(gnss); navdb::startRestore(); }
 
-  netkey::load(key);
-  char fp[9]; netkey::fingerprint(key, fp);
+  char fp[9]; netkey::fingerprint(key, fp);       // key came from cfgstore in loadCfg()
   Serial.printf("Network key fingerprint: %s\n", fp);
   radioOk = beginRadio();
 
   tlm.trackerId = cfg.id; tlm.slot = cfg.slot; tlm.state = proto::FlightState::Pad;
   beginLog();
-  ble::begin(cfg.name, cfg.id);
+  ble::begin(cfg.name, cfg.id, key);
   Serial.println("console: cfg | set <k> <v> | status | rearm | key | log [clear|csv|kml|gpx] | ble [on|off|pin|forget] | poweroff | reboot");
 }
 
 void loop() {
   pollUplink();
-  readGnss();
+  // A flash page erase halts the CPU (~85 ms), and the UART's hardware FIFO overruns meanwhile whatever the
+  // ring size. So drain the log just after a NAV-PVT has arrived: the M8 is silent until the next one.
+  bool pvtGap = readGnss();
+  // Flash page ops share the NAV-PVT gap: while the GNSS database is being dumped (UART busy) or written,
+  // the log keeps queueing in RAM and waits.
+  bool navBusy = navdb::busy();
+  navDbLoop(pvtGap);
+  ttLoop();
+  if (pvtGap && !navBusy && s_logOk && !s_logPaused) {
+    // One flash page operation per NAV-PVT gap: pre-erase the page the log fills next (a batch is 10 x 48 B,
+    // so start a batch's worth early), else commit queued records, else the periodic header.
+    static uint32_t s_lastPrepMs = 0;
+    if (millis() - s_logLastFlush > 1000 && millis() - s_lastPrepMs > 1000 &&
+        s_store.prepareNext(2 * (kLogQ * (4 + sizeof(flog::TlmRec) + 2)))) s_lastPrepMs = millis();
+    else if (millis() - s_logLastFlush > kLogBatchMs &&
+             (s_logQn || (s_store.headerDirty() && millis() - s_logHdrAt > kLogHeaderMs))) drainLog(false);
+  }
   pullSensors();
   ble::setFlightLock(tlm.state == proto::FlightState::Boost || tlm.state == proto::FlightState::Coast ||
                      tlm.state == proto::FlightState::Descent);
@@ -488,8 +721,8 @@ void loop() {
     s_listenUntilMs = millis() + (frameMs() > inFrame ? frameMs() - inFrame : 0) + kUplinkSlackMs;   // see src/tracker/main.cpp
     radio_link::startListening();
     if (s_logOk) {
-      s_ring.append(&(const flog::TlmRec&)toRec(tlm));
-      if (millis() - s_logLastFlush > 5000) { s_logLastFlush = millis(); s_ring.flush(); }
+      if (s_logQn < kLogQ) s_logQ[s_logQn++] = toRec(tlm); else s_logQDropped++;
+      if (!navdb::busy() && (s_logQn >= kLogQ - 2 || (!gnssOk && millis() - s_logLastFlush > kLogBatchMs))) drainLog(false);
     }
     if (millis() - lastPrintMs > 2000) {
       lastPrintMs = millis();

@@ -89,6 +89,24 @@ void test_resolve_millis_wrap() {
   TEST_ASSERT_EQUAL((int)PosSource::GpsLive, (int)p.resolve(0x00000100u, o));   // 512 ms later, across wrap
 }
 
+void test_relative_bearing() {
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0.0, relativeBearing(90, 90));
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 30.0, relativeBearing(120, 90));     // target right of heading
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, -30.0, relativeBearing(60, 90));
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 20.0, relativeBearing(10, 350));     // across north
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, -20.0, relativeBearing(350, 10));
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 180.0, relativeBearing(270, 90));    // straight behind = +180, never -180
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 180.0, relativeBearing(90, 270));
+}
+
+void test_radar_scale() {
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 50.0, radarScale(0));
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 100.0, radarScale(46));      // 46 * 1.1 = 50.6 -> next ring
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1000.0, radarScale(800));
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 5e5, radarScale(4e5));
+  TEST_ASSERT_DOUBLE_WITHIN(1e-6, 1.1e6, radarScale(1e6));     // beyond the table: 10% headroom
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_distance_imperial);
@@ -99,5 +117,7 @@ int main(int, char**) {
   RUN_TEST(test_resolve_auto);
   RUN_TEST(test_resolve_modes);
   RUN_TEST(test_resolve_millis_wrap);
+  RUN_TEST(test_relative_bearing);
+  RUN_TEST(test_radar_scale);
   return UNITY_END();
 }

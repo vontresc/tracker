@@ -103,4 +103,19 @@ uint16_t cfgSave(uint8_t o[13]) {
   return 13;
 }
 
+uint16_t cfgNavx5AckAiding(bool on, uint8_t o[40]) {
+  memset(o, 0, 40);
+  put16(o + 0, 0x0002);             // version 2 (protocol 18+; the ZOE-M8Q ROM 3.01 is protocol 18)
+  put16(o + 2, 0x0400);             // mask1: ackAid only
+  o[17] = on ? 1 : 0;
+  return 40;
+}
+
+uint16_t mgaIniPosLlh(int32_t lat, int32_t lon, int32_t alt, uint32_t acc, uint8_t o[20]) {
+  memset(o, 0, 20);
+  o[0] = 0x01;                      // type POS_LLH, version 0
+  put32(o + 4, (uint32_t)lat); put32(o + 8, (uint32_t)lon); put32(o + 12, (uint32_t)alt); put32(o + 16, acc);
+  return 20;
+}
+
 }  // namespace ubx

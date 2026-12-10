@@ -1,9 +1,43 @@
 #include <unity.h>
 #include <string.h>
 #include "ubx.h"
+#include "dbd.h"
 
 void setUp() {}
 void tearDown() {}
+
+static void test_dbd_image_roundtrip() {
+  static uint8_t img[1024];
+  memset(img, 0xFF, sizeof img);
+  uint8_t pl[30]; for (int i = 0; i < 30; i++) pl[i] = (uint8_t)i;
+  uint32_t off = sizeof(ubx::dbd::Header);
+  off += ubx::frame(0x13, 0x80, pl, 30, img + off);
+  off += ubx::frame(0x13, 0x80, pl, 12, img + off);
+  ubx::dbd::Header h{}; h.seq = 7; h.len = off - sizeof h; h.frames = 2; h.unixS = 1800000000u; h.lat_e7 = 430909000;
+  ubx::dbd::seal(h, img + sizeof h); memcpy(img, &h, sizeof h);
+  ubx::dbd::Header o{};
+  TEST_ASSERT_TRUE(ubx::dbd::valid(img, sizeof img, o));
+  TEST_ASSERT_EQUAL_UINT32(7, o.seq); TEST_ASSERT_EQUAL_INT32(430909000, o.lat_e7);
+  const uint8_t* d = img + sizeof h;
+  TEST_ASSERT_EQUAL(38, ubx::dbd::frameAt(d, h.len, 0));
+  TEST_ASSERT_EQUAL(20, ubx::dbd::frameAt(d, h.len, 38));
+  TEST_ASSERT_EQUAL(0, ubx::dbd::frameAt(d, h.len, 58));          // end of data
+  img[sizeof h + 10] ^= 1;                                         // corrupt one data byte
+  TEST_ASSERT_FALSE(ubx::dbd::valid(img, sizeof img, o));
+  TEST_ASSERT_EQUAL(0, ubx::dbd::frameAt(d, h.len, 0));            // frame checksum catches it too
+  memset(img, 0xFF, sizeof img);                                   // erased flash
+  TEST_ASSERT_FALSE(ubx::dbd::valid(img, sizeof img, o));
+}
+
+static void test_mga_builders() {
+  uint8_t b[40];
+  TEST_ASSERT_EQUAL(40, ubx::cfgNavx5AckAiding(true, b));
+  TEST_ASSERT_EQUAL_HEX8(0x02, b[0]); TEST_ASSERT_EQUAL_HEX8(0x00, b[2]); TEST_ASSERT_EQUAL_HEX8(0x04, b[3]);
+  TEST_ASSERT_EQUAL(1, b[17]);
+  TEST_ASSERT_EQUAL(20, ubx::mgaIniPosLlh(-10, 20, 30000, 5000000, b));
+  TEST_ASSERT_EQUAL(1, b[0]); TEST_ASSERT_EQUAL_HEX8(0xF6, b[4]); TEST_ASSERT_EQUAL_HEX8(0xFF, b[7]);
+  TEST_ASSERT_EQUAL(20, b[8]); TEST_ASSERT_EQUAL_HEX8(0x40, b[16]); TEST_ASSERT_EQUAL_HEX8(0x4B, b[17]);
+}
 
 static void test_frame_checksum_mon_ver_poll() {
   uint8_t out[8];
@@ -67,5 +101,7 @@ int main() {
   RUN_TEST(test_parser_skips_nmea_noise);
   RUN_TEST(test_parse_pvt);
   RUN_TEST(test_cfg_builders);
+  RUN_TEST(test_dbd_image_roundtrip);
+  RUN_TEST(test_mga_builders);
   return UNITY_END();
 }

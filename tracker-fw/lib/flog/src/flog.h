@@ -7,8 +7,8 @@
 //   Each slot: [uint32 seqno][payload recSize][uint16 crc16].  seqno is monotonically increasing
 //   across the whole log lifetime; a slot whose crc fails or whose seqno is 0 is treated as empty.
 // Header is rewritten every `kHeaderEvery` appends (and on flush) — on power loss the reader
-// rescans from the last header-known head by following increasing seqnos, so at most
-// kHeaderEvery records can be "lost" from the count but never corrupted or misordered.
+// rescans from the last header-known head by following increasing seqnos (up to kRecoverMax slots),
+// so records can be "lost" from the count only beyond that, and are never corrupted or misordered.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -44,6 +44,9 @@ class Ring {
  public:
   static constexpr uint32_t kMagic = 0x474F4C46;   // "FLOG"
   static constexpr uint32_t kHeaderEvery = 16;
+  // recover() follows consecutive seqnos past the committed head for at most this many slots, so a store
+  // may defer committing its header (IFlashStore::flushData) for up to kRecoverMax records.
+  static constexpr uint32_t kRecoverMax = 1024;
 
   // Opens an existing log (validates header + recovers head) or formats a new one if the
   // header is missing/mismatched (recSize or capacity changed). Returns false on I/O error.

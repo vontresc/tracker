@@ -36,8 +36,8 @@ pre { margin:0; max-height:260px; overflow:auto; font-size:11px; background:var(
 <body>
 <header><b id="title">Debug</b><span id="upd" class="pill">—</span><a class="btn" href="/">Back</a><button id="pause">Pause</button></header>
 <main>
-  <section class="card"><h3>GPS <span id="gpsBadge" class="pill">—</span></h3><table id="gps"><tbody></tbody></table>
-    <div id="skyWrap" class="barwrap" hidden><div class="small muted" style="margin-top:8px">Signal per satellite (dB-Hz; ≥30 good, <20 weak)</div><div id="sky" class="bars"></div></div></section>
+  <section class="card gpsCard"><h3>GPS <span id="gpsBadge" class="pill">—</span></h3><div id="gpsBody" class="small muted">—</div>
+    <table id="gps" style="margin-top:8px"><tbody></tbody></table></section>
   <section class="card"><h3>Data link <span id="linkBadge" class="pill">—</span></h3><table id="link"><tbody></tbody></table></section>
   <section class="card full" id="trkCard" hidden><h3>Trackers heard by this base</h3>
     <table id="trk"><thead><tr><th>ID</th><th>Slot</th><th>Age</th><th>RX</th><th>Lost</th><th>Loss</th><th>RSSI (min/now/max)</th><th>SNR (min/now)</th><th>Gap / max</th><th>Trk GPS</th></tr></thead><tbody></tbody></table></section>
@@ -46,6 +46,7 @@ pre { margin:0; max-height:260px; overflow:auto; font-size:11px; background:var(
   <section class="card"><h3>System</h3><table id="sys"><tbody></tbody></table></section>
   <section class="card full"><h3>Raw <button id="copy" style="margin-left:auto">Copy</button></h3><pre id="raw"></pre></section>
 </main>
+<script src="/gpscard.js?v=__BUILD__"></script>
 <script>
 'use strict';
 const $ = (id) => document.getElementById(id);
@@ -73,29 +74,20 @@ function render(d) {
     const fix = g.loc_valid && g.loc_age_ms >= 0 && g.loc_age_ms < 5000;
     $('gpsBadge').textContent = fix ? `fix · ${g.sats} sats` : g.time_valid ? 'time only, no fix' : g.chars ? 'searching' : 'NO DATA';
     $('gpsBadge').className = 'pill ' + cls(fix, g.time_valid || g.chars);
-    const tracked = (g.sv || []).filter((s) => s.snr > 0), strong = tracked.filter((s) => s.snr >= 30);
+    GpsCard.render($('gpsBody'), GpsCard.fromNmea({ passed_cksum: g.passed, failed_cksum: g.failed, loc_valid: g.loc_valid,
+      loc_age_ms: g.loc_age_ms < 0 ? 4294967295 : g.loc_age_ms, sats: g.sats, hdop: g.hdop, lat: g.lat, lon: g.lon, sv: g.sv }));
     rows('gps', [
-      ['NMEA bytes / sentences', `${g.chars} / ${g.passed} ok, ${g.failed} bad checksum`, cls(g.chars && !g.failed, g.chars)],
-      ['Fix', fix ? `yes (age ${fmtMs(g.loc_age_ms)})` : 'no', cls(fix)],
-      ['Satellites used / tracked / in view', `${g.sats} / ${tracked.length} / ${(g.sv || []).length}`, cls(g.sats >= 4, tracked.length >= 4)],
-      ['Strong (≥30 dB-Hz)', strong.length, cls(strong.length >= 4, strong.length >= 2)],
-      ['HDOP', g.hdop.toFixed(1), cls(g.hdop < 2, g.hdop < 5)],
-      ['Position', fix ? `${g.lat.toFixed(6)}, ${g.lon.toFixed(6)} · ${g.alt.toFixed(1)} m` : '—'],
+      ['Altitude', fix ? `${g.alt.toFixed(1)} m` : '—'],
       ['UTC time', g.time_valid ? iso(g.unix) : 'not valid', cls(g.time_valid)],
       ['Base position source', `${g.pos_src} (mode ${g.pos_mode})`, cls(g.pos_src === 'gps' || g.pos_src === 'fixed', g.pos_src !== 'none')],
     ]);
-    $('skyWrap').hidden = !(g.sv && g.sv.length);
-    $('sky').innerHTML = (g.sv || []).slice().sort((a, b) => b.snr - a.snr).map((s) =>
-      `<div class="bar ${s.snr <= 0 ? 'none' : s.snr < 30 ? 'weak' : ''}" style="height:${Math.max(4, Math.min(100, s.snr * 2))}%" title="PRN ${s.prn} el ${s.el}° az ${s.az}° SNR ${s.snr}"><span>${s.prn}</span></div>`).join('');
   } else {
     $('gpsBadge').textContent = g.fix3d ? `3D fix · ${g.sats} sats` : g.ok ? 'no fix' : 'GNSS NOT FOUND';
     $('gpsBadge').className = 'pill ' + cls(g.fix3d, g.ok);
+    GpsCard.render($('gpsBody'), GpsCard.fromTrackerApi(g));
     rows('gps', [
       ['Receiver', g.ok ? 'u-blox MAX-M10S (UBX NAV-PVT)' : 'not responding', cls(g.ok)],
-      ['Fix', g.fix3d ? '3D' : 'none', cls(g.fix3d)],
-      ['Satellites', g.sats, cls(g.sats >= 6, g.sats >= 4)],
-      ['Horizontal accuracy', `±${g.hacc_m.toFixed(1)} m`, cls(g.hacc_m < 5, g.hacc_m < 20)],
-      ['Position', `${g.lat.toFixed(6)}, ${g.lon.toFixed(6)} · ${g.alt.toFixed(1)} m`],
+      ['Altitude', `${g.alt.toFixed(1)} m`],
       ['Velocity N/E/D', `${g.vn.toFixed(2)} / ${g.ve.toFixed(2)} / ${g.vd.toFixed(2)} m/s`],
       ['GPS time', g.time_valid ? `${iso(g.unix)} · iTOW ${g.itow}` : 'not valid', cls(g.time_valid)],
       ['PPS (last edge)', g.pps_age_ms < 0 ? 'never' : fmtMs(g.pps_age_ms), cls(g.pps_age_ms >= 0 && g.pps_age_ms < 1500, g.pps_age_ms >= 0)],

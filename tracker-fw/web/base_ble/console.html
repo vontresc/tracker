@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tracker Base (Bluetooth)</title>
+<style>
+:root { --bg:#f4f6f8; --card:#fff; --fg:#111827; --muted:#6b7280; --line:#e5e7eb; --accent:#0e7490; --bad:#b91c1c; --ok:#15803d; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg:#0b0f14; --card:#131a22; --fg:#e5e7eb; --muted:#9ca3af; --line:#243040; --accent:#22d3ee; --bad:#f87171; --ok:#4ade80; } }
+:root[data-theme="dark"] { --bg:#0b0f14; --card:#131a22; --fg:#e5e7eb; --muted:#9ca3af; --line:#243040; --accent:#22d3ee; --bad:#f87171; --ok:#4ade80; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+header { display:flex; gap:8px; align-items:center; padding:10px 16px; background:var(--card); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+header b { margin-right:auto; }
+main { max-width:720px; margin:0 auto; padding:12px 16px; display:grid; gap:12px; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px; min-width:0; }
+h3 { margin:0 0 8px; font-size:13px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+.hint { font-size:12px; color:var(--muted); }
+input, select, button { font:inherit; color:var(--fg); background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:6px 10px; }
+button { cursor:pointer; } button:disabled { opacity:.5; cursor:default; }
+button.primary { border-color:var(--accent); color:var(--accent); }
+button.danger { border-color:var(--bad); color:var(--bad); }
+.row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+.row > input { flex:1 1 120px; min-width:0; }
+table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+td, th { padding:4px; border-bottom:1px solid var(--line); text-align:left; }
+th { font-size:12px; color:var(--muted); font-weight:500; }
+tr.sel td { color:var(--accent); font-weight:600; }
+tbody tr { cursor:pointer; }
+.ok { color:var(--ok); } .bad { color:var(--bad); }
+.nav { display:grid; grid-template-columns: minmax(0, 260px) 1fr; gap:12px; align-items:center; }
+@media (max-width: 520px) { .nav { grid-template-columns: 1fr; } }
+canvas { width:100%; max-width:260px; aspect-ratio:1; justify-self:center; }
+.big { font-size:48px; font-weight:700; line-height:1; font-variant-numeric:tabular-nums; }
+.mid { font-size:22px; font-weight:600; font-variant-numeric:tabular-nums; }
+.kv { display:grid; grid-template-columns:auto 1fr; gap:2px 10px; margin-top:8px; }
+.kv span:nth-child(odd) { color:var(--muted); font-size:12px; align-self:center; }
+#log { height:160px; overflow:auto; font:12px/1.35 ui-monospace,Menlo,monospace; white-space:pre-wrap; word-break:break-all;
+  background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:6px; }
+#alerts div { padding:6px 10px; border-radius:8px; border:1px solid var(--bad); color:var(--bad); margin-bottom:6px; }
+</style>
+</head>
+<body>
+<header>
+  <b>Tracker Base <span id="bname" class="hint"></span></b>
+  <span id="conn" class="hint">not connected</span>
+  <button type="button" id="btnConn" class="primary">Connect</button>
+</header>
+<main>
+  <section class="card" id="help">
+    <h3>How to connect</h3>
+    <span class="hint">Chrome or Edge (desktop or Android). Safari and iOS have no Web Bluetooth. The T-Echo base advertises
+    for 10 minutes after power-on and the whole time it is on USB; touch the pad on its STATUS page to advertise again.
+    Pick <b>TrackerBase-XXXX</b> and enter the 6-digit passkey shown on the STATUS page (or <code>ble pin</code> over USB).
+    The pairing is remembered. If pairing fails after a reflash, forget the device in Bluetooth settings and connect again.</span>
+  </section>
+
+  <div id="alerts" aria-live="assertive"></div>
+
+  <section class="card">
+    <h3>Navigation <span id="selName" class="hint"></span></h3>
+    <div class="nav">
+      <canvas id="radar" width="520" height="520" aria-label="North-up radar"></canvas>
+      <div>
+        <div><span id="az" class="big">—</span> <span id="cp" class="mid"></span></div>
+        <div class="kv">
+          <span>ELEVATION</span><span id="el" class="mid">—</span>
+          <span>RANGE</span><span id="rng" class="mid">—</span>
+          <span>GROUND</span><span id="gnd">—</span>
+          <span>HEIGHT</span><span id="hgt">—</span>
+          <span>STATE</span><span id="state">—</span>
+          <span>LAST PACKET</span><span id="age">—</span>
+          <span>SIGNAL</span><span id="sig">—</span>
+          <span>TRACKER BATT</span><span id="tbat">—</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h3>Trackers</h3>
+    <table><thead><tr><th>ID</th><th>Bearing</th><th>Range</th><th>State</th><th>Age</th><th>RSSI</th></tr></thead><tbody id="trk"></tbody></table>
+    <div class="row" style="margin-top:8px">
+      <button type="button" class="needc" data-cmd="trackers stale">Remove stale</button>
+      <button type="button" class="needc" data-cmd="trackers clear">Clear list</button>
+      <span class="hint">Click a row to select it.</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h3>Command selected tracker</h3>
+    <div class="row">
+      <button type="button" class="needc tcmd" data-c="wifi">Config link on</button>
+      <button type="button" class="needc tcmd" data-c="rearm">Re-arm</button>
+      <button type="button" class="needc tcmd danger" data-c="poweroff">Power off</button>
+      <span id="cmdStat" class="hint"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h3>Base</h3>
+    <div id="baseInfo" class="hint">—</div>
+    <div class="row" style="margin-top:8px">
+      <label class="hint">Position mode <select id="mode" class="needc"><option value="auto">auto</option><option value="gps">GPS only</option><option value="fixed">fixed only</option></select></label>
+      <label class="hint">Units <select id="units" class="needc"><option value="imperial">imperial</option><option value="metric">metric</option></select></label>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <input id="fLat" placeholder="lat" inputmode="decimal"><input id="fLon" placeholder="lon" inputmode="decimal"><input id="fAlt" placeholder="alt m" inputmode="decimal">
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button type="button" class="needc" id="posSet">Set fixed position</button>
+      <button type="button" class="needc" data-cmd="pos here">Use GPS now</button>
+      <button type="button" class="needc" data-cmd="pos clear">Clear fixed</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h3>Packet log</h3>
+    <div id="logInfo" class="hint">—</div>
+    <progress id="logProg" value="0" max="1" hidden style="width:100%"></progress>
+    <div class="row" style="margin-top:8px">
+      <button type="button" data-fmt="csv" class="needc dl">CSV</button>
+      <button type="button" data-fmt="kml" class="needc dl">KML</button>
+      <button type="button" data-fmt="gpx" class="needc dl">GPX</button>
+      <button type="button" class="needc" id="logClear">Clear log</button>
+    </div>
+    <span class="hint">Downloads go over Bluetooth in pages, about 1 minute per 1,000 records.</span>
+  </section>
+
+  <section class="card">
+    <h3>Console</h3>
+    <div id="log"></div>
+    <div class="row" style="margin-top:8px">
+      <input id="cmdIn" placeholder="command (try: help)" autocomplete="off">
+      <button type="button" class="needc" id="send">Send</button>
+      <label class="hint"><input type="checkbox" id="showTlm"> show telemetry lines</label>
+    </div>
+  </section>
+</main>
+<script>
+'use strict';
+// Nordic UART Service (Bluefruit BLEUart)
+const NUS = '6e400001-b5a3-f393-e0a9-e50e24dcca9e', RX = '6e400002-b5a3-f393-e0a9-e50e24dcca9e', TX = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+const $ = s => document.querySelector(s), enc = new TextEncoder(), dec = new TextDecoder();
+const FT = 3.280839895, MI = 1609.344, STALE_MS = 10000;
+const STATES = ['PAD', 'BOOST', 'COAST', 'DESCENT', 'LANDED', '?', '?', '—'];
+const CP = ['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'];
+let dev = null, rxChr = null, inbuf = '', writeQ = Promise.resolve(), statsTimer = null, waiter = null;
+const st = { trk: new Map(), sel: null, stats: null, units: 'imperial' };
+
+// ---------- formatting ----------
+const dist = m => { if (m == null) return '—';
+  if (st.units === 'imperial') { const ft = m * FT; return ft < 2640 ? `${ft.toFixed(0)} ft` : `${(m / MI).toFixed(m / MI < 100 ? 2 : 0)} mi`; }
+  return m < 1000 ? `${m.toFixed(0)} m` : `${(m / 1000).toFixed(m < 1e5 ? 2 : 0)} km`; };
+const hgt = m => { const v = Math.round(st.units === 'imperial' ? m * FT : m); return `${v >= 0 ? '+' : ''}${v} ${st.units === 'imperial' ? 'ft' : 'm'}`; };
+const age = ms => ms < 120000 ? `${(ms / 1000).toFixed(0)} s` : ms < 7200000 ? `${(ms / 60000).toFixed(0)} min` : `${(ms / 3600000).toFixed(1)} h`;
+const cp = az => CP[Math.floor(((az % 360) + 371.25) / 22.5) % 16];
+const esc = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+const ageOf = t => (t.age_ms || 0) + (Date.now() - t.rxAt);
+
+// ---------- link ----------
+function setConn(text, cls) { $('#conn').textContent = text; $('#conn').className = 'hint ' + (cls || ''); }
+function enable(on) { document.querySelectorAll('.needc').forEach(b => b.disabled = !on); $('#btnConn').textContent = on ? 'Disconnect' : 'Connect'; }
+function writeLine(s) {
+  const data = enc.encode(s + '\n');
+  writeQ = writeQ.then(async () => { for (let i = 0; i < data.length; i += 20) await rxChr.writeValueWithResponse(data.slice(i, i + 20)); }).catch(e => logLine('! write failed: ' + e.message));
+  return writeQ;
+}
+function logLine(s) {
+  const el = $('#log'), atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
+  el.textContent += s + '\n';
+  if (el.textContent.length > 60000) el.textContent = el.textContent.slice(-40000);
+  if (atEnd) el.scrollTop = el.scrollHeight;
+}
+function onNotify(e) {
+  inbuf += dec.decode(e.target.value);
+  let i;
+  while ((i = inbuf.indexOf('\n')) >= 0) { const line = inbuf.slice(0, i).replace(/\r$/, ''); inbuf = inbuf.slice(i + 1); onLine(line); }
+}
+async function connect() {
+  if (!navigator.bluetooth) { setConn('This browser has no Web Bluetooth (use Chrome/Edge)', 'bad'); return; }
+  try {
+    dev = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'TrackerBase-' }], optionalServices: [NUS] });
+    dev.addEventListener('gattserverdisconnected', onDisconnected);
+    setConn('connecting… (enter the passkey if asked)');
+    const svc = await (await dev.gatt.connect()).getPrimaryService(NUS);
+    rxChr = await svc.getCharacteristic(RX);
+    const txChr = await svc.getCharacteristic(TX);
+    await txChr.startNotifications();               // needs the encrypted, paired link
+    txChr.addEventListener('characteristicvaluechanged', onNotify);
+    setConn('connected', 'ok'); $('#bname').textContent = dev.name; enable(true); $('#help').hidden = true;
+    await writeLine('stats'); await writeLine('log');
+    statsTimer = setInterval(() => writeLine('log'), 15000);
+  } catch (e) {
+    setConn('connect failed: ' + e.message + (/(auth|secur|encrypt)/i.test(e.message) ? ' (pairing needed: passkey is on the STATUS page)' : ''), 'bad');
+    if (dev && dev.gatt.connected) dev.gatt.disconnect();
+  }
+}
+function onDisconnected() { clearInterval(statsTimer); enable(false); setConn('disconnected', 'bad'); $('#help').hidden = false; writeQ = Promise.resolve(); }
+
+// ---------- incoming JSON lines ----------
+function onLine(line) {
+  if (waiter && waiter(line)) return;               // log download in progress
+  let j; try { j = JSON.parse(line); } catch { logLine(line); return; }
+  if (j.type !== 'tlm' || $('#showTlm').checked) logLine(line);
+  switch (j.type) {
+    case 'tlm': {
+      const prev = st.trk.get(j.id) || {};
+      st.trk.set(j.id, { ...j, rxAt: Date.now(), az: j.az ?? (j.restored ? prev.az : undefined) });
+      if (!st.sel) st.sel = j.id;
+      render(); break;
+    }
+    case 'stats':
+      st.stats = j; st.units = j.units || st.units;
+      $('#units').value = st.units; $('#mode').value = j.bmode;
+      $('#baseInfo').textContent = `${j.board} · position ${j.bsrc}` + (j.bsrc !== 'none' ? ` ${j.base_lat.toFixed(5)}, ${j.base_lon.toFixed(5)}` : '') +
+        ` · ${j.base_sats} sats · battery ${j.bat.toFixed(2)} V · key ${j.key_fp}`;
+      render(); break;
+    case 'log': $('#logInfo').textContent = `${j.count} of ${j.capacity} records` + (j.queued ? ` (+${j.queued} pending write)` : ''); break;
+    case 'cmd': $('#cmdStat').textContent = `${j.id} ${j.cmd}: ${j.status}`; $('#cmdStat').className = 'hint ' + (j.status === 'acked' ? 'ok' : /no_ack|timeout|refused|failed/.test(j.status) ? 'bad' : ''); break;
+    case 'alert': renderAlert(j); break;
+    case 'trackers': st.trk.clear(); st.sel = null; writeLine('stats'); render(); break;
+    case 'ok': if ('units' in j || 'mode' in j || 'fixed' in j) writeLine('stats'); break;
+  }
+}
+const activeAlerts = new Map();
+function renderAlert(a) {
+  const k = a.id + a.kind;
+  if (a.active) activeAlerts.set(k, `${a.id}: ${a.kind === 'lost' ? 'signal lost' : a.kind === 'landed' ? 'landed' : 'low battery'} ${a.detail || ''}`);
+  else activeAlerts.delete(k);
+  $('#alerts').innerHTML = [...activeAlerts.values()].map(t => `<div>${esc(t)}</div>`).join('');
+}
+
+// ---------- rendering ----------
+function render() {
+  const t = st.trk.get(st.sel);
+  $('#selName').textContent = t ? `tracker ${t.id}` : 'waiting for tracker';
+  const hasLook = t && typeof t.az === 'number' && typeof t.rng === 'number';
+  $('#az').textContent = hasLook ? t.az.toFixed(0).padStart(3, '0') + '°' : '—';
+  $('#cp').textContent = hasLook ? cp(t.az) : (t ? (t.fix ? 'no base position' : 'tracker: no fix') : '');
+  $('#el').textContent = hasLook ? `${t.el >= 0 ? '+' : ''}${t.el.toFixed(0)}°` : '—';
+  $('#rng').textContent = hasLook ? dist(t.rng) : '—';
+  $('#gnd').textContent = hasLook ? dist(t.gnd) : '—';
+  $('#hgt').textContent = hasLook ? hgt(Math.sqrt(Math.max(0, t.rng * t.rng - t.gnd * t.gnd)) * Math.sign(t.el)) : '—';
+  if (t) {
+    const a = ageOf(t), stale = a > STALE_MS;
+    $('#state').textContent = stale ? 'LOST' : STATES[t.state & 7]; $('#state').className = stale ? 'bad' : '';
+    $('#age').textContent = age(a) + (t.restored ? ' (saved position)' : '');
+    $('#sig').textContent = `${t.rssi.toFixed(0)} dBm, SNR ${t.snr.toFixed(1)}`;
+    $('#tbat').textContent = `${t.bat.toFixed(2)} V`;
+  }
+  $('#trk').innerHTML = [...st.trk.values()].map(x => {
+    const ok = typeof x.az === 'number' && typeof x.rng === 'number', a = ageOf(x);
+    return `<tr data-id="${x.id}" class="${x.id === st.sel ? 'sel' : ''}"><td>${x.id}</td><td>${ok ? x.az.toFixed(0) + '° ' + cp(x.az) : x.fix ? '—' : 'no fix'}</td>` +
+      `<td>${ok ? dist(x.rng) : '—'}</td><td>${a > STALE_MS ? '<span class="bad">LOST</span>' : STATES[x.state & 7]}</td><td>${age(a)}</td><td>${x.rssi.toFixed(0)}</td></tr>`;
+  }).join('') || '<tr><td colspan="6" class="hint">none received yet</td></tr>';
+  drawRadar();
+}
+function drawRadar() {
+  const cv = $('#radar'), g = cv.getContext('2d'), W = cv.width, R = W / 2 - 26, c = W / 2;
+  const css = getComputedStyle(document.documentElement), fg = css.getPropertyValue('--fg'), mu = css.getPropertyValue('--muted'),
+        ln = css.getPropertyValue('--line'), ac = css.getPropertyValue('--accent'), bad = css.getPropertyValue('--bad');
+  g.clearRect(0, 0, W, W); g.lineWidth = 2; g.strokeStyle = ln;
+  for (const f of [1 / 3, 2 / 3, 1]) { g.beginPath(); g.arc(c, c, R * f, 0, 2 * Math.PI); g.stroke(); }
+  g.beginPath(); g.moveTo(c, c - R); g.lineTo(c, c + R); g.moveTo(c - R, c); g.lineTo(c + R, c); g.stroke();
+  g.fillStyle = mu; g.font = '22px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('N', c, c - R - 14); g.fillText('S', c, c + R + 14); g.fillText('E', c + R + 14, c); g.fillText('W', c - R - 14, c);
+  const pts = [...st.trk.values()].filter(x => typeof x.az === 'number' && typeof x.gnd === 'number');
+  const maxR = Math.max(0, ...pts.map(x => x.gnd));
+  const nice = [50, 100, 200, 500, 1000, 2000, 5000, 1e4, 2e4, 5e4, 1e5, 2e5, 5e5];
+  const scale = nice.find(v => v >= maxR * 1.1) || maxR * 1.1;
+  g.textAlign = 'left'; g.font = '18px system-ui'; g.fillText(dist(scale), c + 6, c - R + 16);
+  for (const x of pts) {
+    const r = Math.min(1, x.gnd / scale) * R, a = x.az * Math.PI / 180, px = c + r * Math.sin(a), py = c - r * Math.cos(a);
+    const sel = x.id === st.sel, stale = ageOf(x) > STALE_MS;
+    if (sel) { g.strokeStyle = ac; g.lineWidth = 3; g.beginPath(); g.moveTo(c, c); g.lineTo(px, py); g.stroke(); }
+    g.fillStyle = stale ? bad : sel ? ac : fg;
+    g.beginPath(); g.arc(px, py, sel ? 11 : 8, 0, 2 * Math.PI); g.fill();
+    g.fillStyle = fg; g.font = '18px system-ui'; g.fillText(x.id, px + 14, py);
+  }
+  g.fillStyle = fg; g.beginPath(); g.arc(c, c, 6, 0, 2 * Math.PI); g.fill();
+}
+setInterval(() => { if (st.trk.size) render(); }, 1000);   // keep ages ticking
+
+// ---------- controls ----------
+$('#trk').onclick = e => { const tr = e.target.closest('tr[data-id]'); if (tr) { st.sel = tr.dataset.id; render(); } };
+document.querySelectorAll('[data-cmd]').forEach(b => b.onclick = () => writeLine(b.dataset.cmd));
+document.querySelectorAll('.tcmd').forEach(b => b.onclick = () => {
+  if (!st.sel) { $('#cmdStat').textContent = 'no tracker selected'; return; }
+  if (b.dataset.c === 'poweroff' && !confirm(`Power off tracker ${st.sel}? It refuses while in flight.`)) return;
+  writeLine(`cmd ${st.sel} ${b.dataset.c}`);
+});
+$('#mode').onchange = e => writeLine('mode ' + e.target.value);
+$('#units').onchange = e => { st.units = e.target.value; writeLine('units ' + e.target.value); render(); };
+$('#posSet').onclick = () => writeLine(`pos ${$('#fLat').value.trim()} ${$('#fLon').value.trim()} ${$('#fAlt').value.trim() || 0}`);
+$('#logClear').onclick = () => { if (confirm('Erase the packet log on the base?')) { writeLine('log clear'); } };
+const sendIn = () => { const v = $('#cmdIn').value.trim(); if (v) { logLine('> ' + v); writeLine(v); $('#cmdIn').value = ''; } };
+$('#send').onclick = sendIn; $('#cmdIn').onkeydown = e => { if (e.key === 'Enter') sendIn(); };
+
+document.querySelectorAll('.dl').forEach(b => b.onclick = async () => {
+  const fmt = b.dataset.fmt, prog = $('#logProg'), parts = [];
+  prog.hidden = false; prog.value = 0;
+  try {
+    let from = 0;
+    for (;;) {
+      const lines = await new Promise((resolve, reject) => {
+        const got = []; let t;
+        const arm = () => { clearTimeout(t); t = setTimeout(() => { waiter = null; reject(new Error('timeout')); }, 8000); };
+        waiter = line => {
+          if (line.startsWith('{"type":"tlm"') || line.startsWith('{"type":"stats"') || line.startsWith('{"type":"alert"')) return false;
+          arm();
+          if (line.startsWith('{"type":"logchunk"') || line.startsWith('{"type":"err"')) { clearTimeout(t); waiter = null; got.push(line); resolve(got); }
+          else got.push(line);
+          return true;
+        };
+        arm(); writeLine(`logx ${fmt} ${from} 50`);
+      });
+      const last = JSON.parse(lines.pop());
+      if (last.type === 'err') throw new Error(last.msg);
+      parts.push(lines.join('\n') + (lines.length ? '\n' : ''));
+      from = last.next; prog.max = last.total || 1; prog.value = from;
+      $('#logInfo').textContent = `downloading ${from} / ${last.total} records…`;
+      if (last.done) break;
+    }
+    const mime = { csv: 'text/csv', kml: 'application/vnd.google-earth.kml+xml', gpx: 'application/gpx+xml' }[fmt];
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(parts, { type: mime })); a.download = `base-log.${fmt}`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    $('#logInfo').textContent = 'download complete';
+  } catch (e) { waiter = null; $('#logInfo').textContent = 'download failed: ' + e.message; }
+  prog.hidden = true;
+});
+
+$('#btnConn').onclick = () => (dev && dev.gatt.connected) ? dev.gatt.disconnect() : connect();
+enable(false); render();
+if (!navigator.bluetooth) setConn('No Web Bluetooth in this browser: use Chrome or Edge', 'bad');
+</script>
+</body>
+</html>

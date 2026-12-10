@@ -1,5 +1,5 @@
 #include "board.h"
-#if !defined(BOARD_RAK4631)
+#if !defined(ARDUINO_ARCH_NRF52)
 #include <XPowersLib.h>
 #endif
 
@@ -71,6 +71,65 @@ void configurePowerKey(Print&) {}
 int  pollPowerKey() { return 0; }
 void powerOff() {}
 void printPowerKey(Print& out) { out.println("power key: none (RAK19007 has no PMU)"); }
+
+#elif defined(BOARD_TECHO_PLUS)
+// ---------------- LilyGO T-Echo Plus: no PMU. P0.12 = peripheral rail, battery via 1:2 ADC divider ----------------
+TwoWire& sensorBus() { return Wire; }
+static bool usbPowered() { return (NRF_POWER->USBREGSTATUS & POWER_USBREGSTATUS_VBUSDETECT_Msk) != 0; }
+
+bool beginPower() {
+  pinMode(PIN_POWER_EN, OUTPUT); digitalWrite(PIN_POWER_EN, HIGH);   // already set in initVariant()
+  pinMode(EPD_BL, OUTPUT); digitalWrite(EPD_BL, LOW);                // front light off
+  pinMode(GPS_REINIT, OUTPUT); digitalWrite(GPS_REINIT, HIGH);       // not in reset
+  pinMode(GPS_STANDBY, OUTPUT); digitalWrite(GPS_STANDBY, HIGH);     // awake
+  pinMode(BUZZER_PIN, OUTPUT); digitalWrite(BUZZER_PIN, LOW);
+  pinMode(PIN_DRV_EN, OUTPUT); digitalWrite(PIN_DRV_EN, LOW);        // haptic driver off
+  pinMode(LED_RED, OUTPUT); pinMode(LED_GREEN, OUTPUT); pinMode(LED_BLUE, OUTPUT);
+  ledOff(LED_RED); ledOff(LED_GREEN); ledOff(LED_BLUE);
+  analogReference(AR_INTERNAL_3_0);
+  analogReadResolution(12);
+  delay(100);
+  Wire.begin();
+  return true;
+}
+
+float batteryVolts() {
+  uint32_t sum = 0;
+  for (int i = 0; i < 8; i++) sum += analogRead(BATT_ADC_PIN);
+  return (sum / 8.0f) * BATT_ADC_MULT;
+}
+
+PmuStatus pmuStatus() {
+  PmuStatus st;
+  st.found = true;
+  st.model = "T-Echo";
+  st.battMv = (uint16_t)(batteryVolts() * 1000.0f);
+  st.vbusMv = usbPowered() ? 5000 : 0;
+  st.batteryPresent = st.battMv > 2500;
+  st.charging = usbPowered() && st.battMv > 2500 && st.battMv < 4150;
+  return st;
+}
+
+void printPowerRails(Print& out) {
+  auto st = pmuStatus();
+  out.print("POWER T-Echo Plus: rail P0.12 ON  batt="); out.print(st.battMv);
+  out.print("mV  usb="); out.println(st.vbusMv ? "yes" : "no");
+}
+
+void configurePowerKey(Print&) {}
+int  pollPowerKey() { return 0; }
+// System OFF: rail down, wake on BUTTON1 (active low). Draws a few uA; a press reboots the firmware.
+void powerOff() {
+  digitalWrite(EPD_BL, LOW);
+  digitalWrite(GPS_STANDBY, LOW);
+  digitalWrite(PIN_POWER_EN, LOW);
+  ledOff(LED_RED); ledOff(LED_GREEN); ledOff(LED_BLUE);
+  // Wake is "BUTTON1 low": entering System OFF while it is still held would wake straight back up.
+  for (uint32_t t0 = millis(); digitalRead(BUTTON_PIN) == LOW && millis() - t0 < 15000;) delay(10);
+  delay(50);
+  systemOff(BUTTON_PIN, LOW);
+}
+void printPowerKey(Print& out) { out.println("power key: hold BUTTON1 (no PMU)"); }
 
 #else  // ---------------- T-Beams (AXP PMU) ----------------
 static XPowersLibInterface* s_pmu = nullptr;

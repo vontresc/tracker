@@ -439,6 +439,7 @@ static void setupWeb() {
     auto* resp = r->beginResponse(200, "application/json", out); resp->addHeader("Cache-Control", "no-store"); r->send(resp);
   });
   srv.on("/debug", HTTP_GET, [](AsyncWebServerRequest* r) { if (web::requireAuth(r)) sendAsset(r, "/debug.html"); });
+  srv.on("/gpscard.js", HTTP_GET, [](AsyncWebServerRequest* r) { sendAsset(r, "/gpscard.js"); });   // GPS status card
   srv.on("/api/magcal", HTTP_POST, [](AsyncWebServerRequest* r) {
     if (!web::requireAuth(r)) return;
     String a = r->hasParam("a", true) ? r->getParam("a", true)->value() : "";

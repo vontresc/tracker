@@ -9,6 +9,9 @@ static SX1262 s_radio = new Module(RADIO_CS, RADIO_DIO1, RADIO_RST, RADIO_BUSY, 
 #elif defined(BOARD_RAK4631)
 static SPIClass s_spi(NRF_SPIM2, RADIO_MISO, RADIO_SCLK, RADIO_MOSI);   // SX1262 bus (default SPI = IO slot)
 static SX1262 s_radio = new Module(RADIO_CS, RADIO_DIO1, RADIO_RST, RADIO_BUSY, s_spi);
+#elif defined(BOARD_TECHO_PLUS)
+static SPIClass& s_spi = SPI;                                            // variant SPI = radio; SPI1 = e-paper
+static SX1262 s_radio = new Module(RADIO_CS, RADIO_DIO1, RADIO_RST, RADIO_BUSY, s_spi);
 #else
 static SPIClass s_spi(VSPI);
 static SX1276 s_radio = new Module(RADIO_CS, RADIO_DIO0, RADIO_RST, RADIO_DIO1, s_spi);
@@ -27,7 +30,7 @@ static void IRAM_ATTR onIrq() { s_irq = true; }
 
 bool begin(const Settings& s) {
   s_set = s;
-#if defined(BOARD_RAK4631)
+#if defined(ARDUINO_ARCH_NRF52)
   s_spi.begin();
 #else
   s_spi.begin(RADIO_SCLK, RADIO_MISO, RADIO_MOSI, RADIO_CS);

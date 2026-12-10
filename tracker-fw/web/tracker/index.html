@@ -30,6 +30,7 @@ td { padding:3px 4px; border-bottom:1px solid var(--line); } td:first-child { co
 <body>
 <header><b>Tracker <span id="tid">—</span></b><span id="wifiLeft" class="hint"></span><a href="/debug"><button type="button">Debug</button></a></header>
 <main>
+  <section class="card gpsCard"><h3>GPS</h3><div id="gpsBody" class="hint">—</div></section>
   <section class="card"><h3>Status</h3><table id="st"><tbody></tbody></table></section>
 
   <section class="card"><h3>Flight / attitude</h3>
@@ -99,6 +100,7 @@ td { padding:3px 4px; border-bottom:1px solid var(--line); } td:first-child { co
     <div id="msg"></div>
   </form>
 </main>
+<script src="/gpscard.js?v=__BUILD__"></script>
 <script>
 'use strict';
 const $ = (s) => document.querySelector(s);
@@ -114,8 +116,8 @@ async function load() {
 async function status() {
   try {
     const s = await (await fetch('/api/status')).json();
-    const rows = [['Fix', s.fix ? `3D · ${s.sats} sats · ±${s.hacc} m` : `no fix · ${s.sats} sats`],
-      ['Position', s.fix ? `${s.lat.toFixed(6)}, ${s.lon.toFixed(6)}` : '—'], ['GPS alt', `${s.alt.toFixed(1)} m`],
+    if (window.GpsCard) GpsCard.render($('#gpsBody'), GpsCard.fromTrackerApi(s, s.bat));
+    const rows = [['GPS alt', `${s.alt.toFixed(1)} m`],
       ['Pressure', s.baro ? `${(s.p / 100).toFixed(1)} hPa · ${s.t.toFixed(1)} °C` : '—'], ['Battery', `${s.bat.toFixed(2)} V`],
       ['TX', `${s.tx} sent · ${s.txfail} failed · ${s.tdma ? 'TDMA' : 'ALOHA'}`], ['Uptime', `${Math.floor(s.up / 60)} min`]];
     $('#st tbody').innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('');

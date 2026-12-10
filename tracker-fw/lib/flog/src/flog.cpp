@@ -32,7 +32,7 @@ bool Ring::readSlot(uint32_t slot, void* rec, uint32_t& seq) {
 // recorded head while slots contain consecutive seqnos newer than the header's nextSeq.
 void Ring::recover() {
   uint32_t seq;
-  for (uint32_t i = 0; i < kHeaderEvery + 1; i++) {
+  for (uint32_t i = 0; i < kRecoverMax && i < h_.capacity; i++) {
     if (!readSlot(h_.head, nullptr, seq) || seq != h_.nextSeq) break;
     h_.nextSeq++;
     h_.head = (h_.head + 1) % h_.capacity;
