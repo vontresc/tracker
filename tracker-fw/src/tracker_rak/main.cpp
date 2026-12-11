@@ -375,7 +375,7 @@ static void navDbLoop(bool gap) {
 // cold + database restore. Results stay in RAM until reboot; read them with "ttff" (USB or Bluetooth).
 enum class TtKind : uint8_t { Hot, Cold, ColdRestore };
 static const char* kTtName[] = {"hot", "cold", "cold+restore"};
-struct TtResult { uint8_t kind; uint16_t secs; uint8_t sats; uint16_t haccDm; bool fixed; };
+struct TtResult { uint8_t kind; uint16_t secs; uint8_t sats; uint16_t haccDm; bool fixed; bool kept; };
 static constexpr uint8_t kTtMax = 15;
 static constexpr uint32_t kTtSettleMs = 60000, kTtLimitMs = 300000, kTtWaitMaxMs = 20UL * 60 * 1000;
 static TtResult s_tt[kTtMax];
@@ -417,9 +417,12 @@ static void ttLoop() {
       if (!tlm.fix3d) s_ttLost = true;
       uint32_t el = millis() - s_ttAt;
       bool fixed = s_ttLost && tlm.fix3d && tlm.sats >= 4;
-      if (fixed || el > kTtLimitMs) {
-        s_tt[s_ttN] = {(uint8_t)ttKind(), (uint16_t)(el / 1000), tlm.sats, (uint16_t)min(65535.0f, tlm.hAccM * 10), fixed};
-        Serial.printf("[ttff] %s: %s after %lu s\n", kTtName[(int)ttKind()], fixed ? "fix" : "NO fix", (unsigned long)(el / 1000));
+      // A hot start often never drops the fix: if it is still solid 10 s after the reset, record "kept" (0 s).
+      bool kept = !s_ttLost && ttKind() == TtKind::Hot && el > 10000 && tlm.fix3d && tlm.sats >= 4;
+      if (kept) el = 0;
+      if (fixed || kept || el > kTtLimitMs) {
+        s_tt[s_ttN] = {(uint8_t)ttKind(), (uint16_t)(el / 1000), tlm.sats, (uint16_t)min(65535.0f, tlm.hAccM * 10), fixed || kept, kept};
+        Serial.printf("[ttff] %s: %s after %lu s\n", kTtName[(int)ttKind()], kept ? "fix kept through reset" : fixed ? "fix" : "NO fix", (unsigned long)(el / 1000));
         if (++s_ttN >= s_ttTotal) { s_ttSt = TtSt::Off; snprintf(s_ttMsg, sizeof s_ttMsg, "done"); }
         else { s_ttSt = TtSt::Settle; s_ttAt = millis(); s_ttGoodSince = 0; snprintf(s_ttMsg, sizeof s_ttMsg, "waiting for a good fix"); }
       }
@@ -431,8 +434,8 @@ static void ttReport(Print& out) {
   out.printf("{\"type\":\"ttff\",\"running\":%d,\"msg\":\"%s\",\"done\":%u,\"of\":%u,\"results\":[",
              s_ttSt != TtSt::Off, s_ttMsg, s_ttN, s_ttTotal);
   for (uint8_t i = 0; i < s_ttN; i++)
-    out.printf("%s{\"kind\":\"%s\",\"s\":%u,\"fix\":%d,\"sats\":%u,\"hacc\":%.1f}", i ? "," : "", kTtName[s_tt[i].kind],
-               s_tt[i].secs, s_tt[i].fixed, s_tt[i].sats, s_tt[i].haccDm / 10.0f);
+    out.printf("%s{\"kind\":\"%s\",\"s\":%u,\"fix\":%d,\"kept\":%d,\"sats\":%u,\"hacc\":%.1f}", i ? "," : "", kTtName[s_tt[i].kind],
+               s_tt[i].secs, s_tt[i].fixed, s_tt[i].kept, s_tt[i].sats, s_tt[i].haccDm / 10.0f);
   out.print("]}\n");
 }
 

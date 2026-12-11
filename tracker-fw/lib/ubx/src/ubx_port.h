@@ -139,7 +139,7 @@ class Port {
 };
 
 // Standard tracker setup for an M8 on UART1: UBX-only output, NAV-PVT every fix, dyn model, nav rate.
-// Returns a bitmask of what failed (0 = all ACKed): 1 prt, 2 msg, 4 nav5, 8 rate.
+// Returns a bitmask of what failed (0 = all ACKed): 1 prt, 2 msg, 4 nav5, 8 rate, 16 sbas.
 inline uint8_t setupTracker(Port& p, uint8_t dynModel, uint8_t rateHz, bool nmeaToo = false) {
   uint8_t b[36], fail = 0;
   if (!p.cfg(kIdPrt, b, cfgPrtUart1(9600, true, nmeaToo, b))) fail |= 1;
@@ -147,6 +147,7 @@ inline uint8_t setupTracker(Port& p, uint8_t dynModel, uint8_t rateHz, bool nmea
   if (!p.cfg(kIdMsg, b, cfgMsgRate(kClsNav, kIdPvt, 1, b))) fail |= 2;
   if (!p.cfg(kIdNav5, b, cfgNav5DynModel(dynModel, b))) fail |= 4;
   if (!p.cfg(kIdRate, b, cfgRate(rateHz >= 2 ? 500 : 1000, b))) fail |= 8;
+  if (!p.cfg(kIdSbas, b, cfgSbasAutoScan(b))) fail |= 16;
   return fail;
 }
 

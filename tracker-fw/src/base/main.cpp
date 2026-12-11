@@ -51,6 +51,19 @@ static TinyGPSPlus gps;
 struct SvInfo { int prn, el, az, snr; };
 static SvInfo s_sv[24]; static int s_svN = 0;
 static TinyGPSCustom gsvTotal(gps, "GPGSV", 1), gsvMsg(gps, "GPGSV", 2);
+// $GPGST: receiver's 1-sigma lat/lon error (m) -> the GPS card's "±" accuracy. The NEO-6M sends it only after
+// CFG-MSG enables it (gpsEnableGst at boot); without it the card falls back to an HDOP estimate.
+static TinyGPSCustom gstLat(gps, "GPGST", 6), gstLon(gps, "GPGST", 7);
+static float gstHacc() {
+  if (!gstLat.isValid() || gstLat.age() > 5000 || !*gstLat.value() || !*gstLon.value()) return -1;
+  float a = atof(gstLat.value()), b = atof(gstLon.value());
+  return sqrtf(a * a + b * b);
+}
+// UBX CFG-MSG: NMEA GST (F0 07) once per fix on UART1 (rates for I2C, UART1, UART2, USB, SPI, reserved).
+static void gpsEnableGst() {
+  const uint8_t f[] = {0xB5, 0x62, 0x06, 0x01, 0x08, 0x00, 0xF0, 0x07, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x07, 0x59};
+  Serial1.write(f, sizeof f);
+}
 static TinyGPSCustom gsvPrn[4] = {TinyGPSCustom(gps, "GPGSV", 4), TinyGPSCustom(gps, "GPGSV", 8), TinyGPSCustom(gps, "GPGSV", 12), TinyGPSCustom(gps, "GPGSV", 16)};
 static TinyGPSCustom gsvEl[4]  = {TinyGPSCustom(gps, "GPGSV", 5), TinyGPSCustom(gps, "GPGSV", 9), TinyGPSCustom(gps, "GPGSV", 13), TinyGPSCustom(gps, "GPGSV", 17)};
 static TinyGPSCustom gsvAz[4]  = {TinyGPSCustom(gps, "GPGSV", 6), TinyGPSCustom(gps, "GPGSV", 10), TinyGPSCustom(gps, "GPGSV", 14), TinyGPSCustom(gps, "GPGSV", 18)};
@@ -508,11 +521,11 @@ static void handleCommand(String c) {
     if (arg == "raw") { s_nmeaUntil = millis() + 10000; return; }
     outf("{\"type\":\"gps\",\"chars\":%lu,\"sentences_fix\":%lu,\"failed_cksum\":%lu,\"passed_cksum\":%lu,"
          "\"loc_valid\":%d,\"loc_age_ms\":%lu,\"sats\":%lu,\"hdop\":%.1f,\"alt_valid\":%d,\"date_valid\":%d,\"time_valid\":%d,"
-         "\"lat\":%.7f,\"lon\":%.7f}",
+         "\"lat\":%.7f,\"lon\":%.7f,\"hacc_m\":%.1f}",
          (unsigned long)gps.charsProcessed(), (unsigned long)gps.sentencesWithFix(), (unsigned long)gps.failedChecksum(),
          (unsigned long)gps.passedChecksum(), gps.location.isValid(), (unsigned long)gps.location.age(),
          (unsigned long)(gps.satellites.isValid() ? gps.satellites.value() : 0), gps.hdop.isValid() ? gps.hdop.hdop() : 99.9,
-         gps.altitude.isValid(), gps.date.isValid(), gps.time.isValid(), gps.location.lat(), gps.location.lng());
+         gps.altitude.isValid(), gps.date.isValid(), gps.time.isValid(), gps.location.lat(), gps.location.lng(), gstHacc());
     s_outLen--;                           // reopen the object: append the GPGSV sky view for the GPS card
     outf(",\"sv\":[");
     for (int i = 0; i < s_svN && i < 16; i++)
@@ -706,6 +719,7 @@ void setup() {
   pinMode(BUTTON_PIN, INPUT);
   loadSettings();
   Serial1.begin(GPS_BAUD_DEFAULT, SERIAL_8N1, GPS_RX, GPS_TX);
+  delay(100); gpsEnableGst();
   netkey::load(key);
   netkey::fingerprint(key, s_keyFp);
   Serial.printf("Network key fingerprint: %s\n", s_keyFp);

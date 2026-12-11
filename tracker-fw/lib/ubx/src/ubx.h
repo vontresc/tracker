@@ -13,7 +13,7 @@ constexpr uint8_t kClsNav = 0x01, kClsAck = 0x05, kClsCfg = 0x06, kClsMon = 0x0A
 constexpr uint8_t kIdPvt = 0x07, kIdAck = 0x01, kIdNak = 0x00;
 constexpr uint8_t kIdPrt = 0x00, kIdMsg = 0x01, kIdRst = 0x04, kIdRate = 0x08, kIdCfg = 0x09, kIdNav5 = 0x24;
 constexpr uint8_t kIdVer = 0x04, kIdHw = 0x09, kIdSat = 0x35;   // MON-VER, MON-HW, NAV-SAT
-constexpr uint8_t kIdNavx5 = 0x23;                               // CFG-NAVX5
+constexpr uint8_t kIdNavx5 = 0x23, kIdSbas = 0x16;                               // CFG-NAVX5
 constexpr uint8_t kIdMgaIni = 0x40, kIdMgaAck = 0x60, kIdMgaDbd = 0x80;   // MGA-INI-*, MGA-ACK, MGA-DBD
 constexpr uint16_t kMaxPayload = 8 + 12 * 40;   // NAV-SAT with up to 40 satellites (diagnostics); NAV-PVT is 92
 
@@ -90,7 +90,8 @@ uint16_t cfgNav5DynModel(uint8_t dynModel, uint8_t out[36]);                    
 uint16_t cfgRate(uint16_t measMs, uint8_t out[6]);                                  // navRate 1, GPS time
 uint16_t cfgMsgRate(uint8_t cls, uint8_t id, uint8_t ratePerPort, uint8_t out[3]);  // current port
 uint16_t cfgSave(uint8_t out[13]);                                                  // save all to BBR+flash
-uint16_t cfgNavx5AckAiding(bool on, uint8_t out[40]);   // CFG-NAVX5 v2: MGA-ACK for every assistance message
+uint16_t cfgNavx5AckAiding(bool on, uint8_t out[40]);
+uint16_t cfgSbasAutoScan(uint8_t out[8]);   // SBAS on, ranging + corrections + integrity, search all valid PRNs   // CFG-NAVX5 v2: MGA-ACK for every assistance message
 uint16_t mgaIniPosLlh(int32_t lat_e7, int32_t lon_e7, int32_t alt_cm, uint32_t acc_cm, uint8_t out[20]);
 
 }  // namespace ubx

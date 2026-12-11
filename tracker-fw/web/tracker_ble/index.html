@@ -219,7 +219,7 @@ async function refresh() {
 }
 function showTtff(t) {
   const rows = [[`<b>${t.running ? 'Running' : 'Status'}</b>`, `${t.msg || '—'} (${t.done}/${t.of})`]];
-  for (const r of t.results) rows.push([r.kind, r.fix ? `fix in ${r.s} s (${r.sats} sats, ±${r.hacc.toFixed(0)} m)` : `no fix in ${r.s} s`]);
+  for (const r of t.results) rows.push([r.kind, r.kept ? `fix kept through the reset (${r.sats} sats, ±${r.hacc.toFixed(0)} m)` : r.fix ? `fix in ${r.s} s (${r.sats} sats, ±${r.hacc.toFixed(0)} m)` : `no fix in ${r.s} s`]);
   $('#ttTbl tbody').innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('');
 }
 let ttffCmd = true;

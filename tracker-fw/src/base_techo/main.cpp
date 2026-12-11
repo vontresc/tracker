@@ -21,6 +21,7 @@
 #include "geo.h"
 #include "kvstore.h"
 #include "nmea_sky.h"
+#include "survey.h"
 #include "nav.h"
 #include "netkey.h"
 #include "proto.h"
@@ -62,6 +63,11 @@ static float gstHacc() {   // horizontal 1-sigma (m), or -1 when the receiver do
   float a = atof(la->value()), b = atof(lo->value());
   return sqrtf(a * a + b * b);
 }
+// Base-position survey ("pos survey [minutes]"): averages good fixes, then saves the mean as the fixed
+// position and switches to mode fixed. Runs once automatically at boot when no fixed position is saved.
+static nav::Survey s_survey;
+static constexpr uint32_t kSurveyDefaultS = 300, kSurveyMinEpochs = 60;
+static char s_surveyMsg[64] = "";
 static nav::NmeaSky s_sky;           // per-satellite signal + used flags for the web GPS card
 static int gsvCount(TinyGPSCustom& c) { return c.isValid() && c.age() < 5000 ? atoi(c.value()) : -1; }
 static int satsInView() {
@@ -391,6 +397,24 @@ static uint32_t s_lastAnyRxMs = 0, s_lastRadioKickMs = 0, s_ledOffAt = 0;
 static bool s_moving = false;
 static uint32_t s_gpsLastPollUs = 0, s_gpsMaxGapMs = 0, s_nmeaUntil = 0;
 
+static void saveSettings();
+static void surveyEpoch() {
+  bool done = s_survey.add(gps.location.lat(), gps.location.lng(), gps.altitude.isValid() ? gps.altitude.meters() : 0.0,
+                           gps.satellites.isValid() ? gps.satellites.value() : 0, gps.hdop.isValid() ? gps.hdop.hdop() : 99.9f,
+                           gstHacc(), millis());
+  if (!done) return;
+  if (!s_survey.ok(kSurveyMinEpochs)) {
+    snprintf(s_surveyMsg, sizeof s_surveyMsg, "failed: %lu good epochs (need %lu)", (unsigned long)s_survey.used(), (unsigned long)kSurveyMinEpochs);
+    Serial.printf("[survey] %s\n", s_surveyMsg); return;
+  }
+  basePos.setFixed(s_survey.lat(), s_survey.lon(), s_survey.alt());
+  basePos.setMode(nav::PosMode::FixedOnly);
+  saveSettings();
+  snprintf(s_surveyMsg, sizeof s_surveyMsg, "saved: %lu epochs, scatter %.1f m H / %.1f m V", (unsigned long)s_survey.used(), s_survey.sigmaH(), s_survey.sigmaV());
+  Serial.printf("[survey] %s  %.7f,%.7f,%.1f\n", s_surveyMsg, s_survey.lat(), s_survey.lon(), s_survey.alt());
+  s_dirty = true;
+}
+
 static void pollGps() {
   uint32_t nowUs = micros();
   if (s_gpsLastPollUs) { uint32_t g = (nowUs - s_gpsLastPollUs) / 1000; if (g > s_gpsMaxGapMs) s_gpsMaxGapMs = g; }
@@ -401,7 +425,10 @@ static void pollGps() {
     if (s_nmeaUntil) { if ((int32_t)(millis() - s_nmeaUntil) < 0) Serial.write(ch); else s_nmeaUntil = 0; }
     s_sky.setClock(millis()); s_sky.feed(ch);
     if (gps.encode(ch) && gps.location.isUpdated() && gps.location.isValid())
+    {
       basePos.updateGps(gps.location.lat(), gps.location.lng(), gps.altitude.isValid() ? gps.altitude.meters() : 0.0, millis());
+      if (s_survey.running()) surveyEpoch();
+    }
   }
   // GPS course is only meaningful while moving; hysteresis so the turn arrow doesn't flicker on and off.
   bool fresh = gps.speed.isValid() && gps.speed.age() < 3000 && gps.course.isValid();
@@ -460,6 +487,20 @@ static void err(const char* m) { outf("{\"type\":\"err\",\"msg\":\"%s\"}", m); o
 
 static volatile uint32_t s_touchEdges = 0;   // diagnostics: every level change on the touch pad pin
 static void onTouchEdge() { s_touchEdges++; }
+// Touch-pad watchdog. The pad output once stuck LOW ("pressed") until a reflash (2026-12-09): the backlight and
+// menu stopped working. Nobody holds the pad for 10 s, so a LOW that long is treated as stuck: the pin is
+// re-initialised (input off, then pull-up back on) and the press that ends it is not delivered as a tap.
+static constexpr uint32_t kTouchStuckMs = 10000;
+static uint32_t s_touchRecoveries = 0, s_touchLastRecoverMs = 0;
+static void touchReinit() {
+  detachInterrupt(digitalPinToInterrupt(TOUCH_PIN));
+  pinMode(TOUCH_PIN, INPUT_PULLDOWN); delay(2);
+  pinMode(TOUCH_PIN, INPUT_PULLUP); delay(2);
+  attachInterrupt(digitalPinToInterrupt(TOUCH_PIN), onTouchEdge, CHANGE);
+  s_touchRecoveries++; s_touchLastRecoverMs = millis();
+  Serial.printf("[touch] pad stuck LOW for %lu s: re-initialised (%lu so far), now reads %d\n",
+                (unsigned long)(kTouchStuckMs / 1000), (unsigned long)s_touchRecoveries, digitalRead(TOUCH_PIN));
+}
 
 static void handleCommand(String c, Print& out, bool fromUsb) {
   c.trim();
@@ -471,10 +512,25 @@ static void handleCommand(String c, Print& out, bool fromUsb) {
   s_dirty = s_urgent = true;
 
   if (cmd == "help") {
-    outf("%s", "{\"type\":\"help\",\"cmds\":[\"pos <lat> <lon> [alt_m]\",\"pos here\",\"pos clear\",\"mode auto|gps|fixed\","
+    outf("%s", "{\"type\":\"help\",\"cmds\":[\"pos <lat> <lon> [alt_m]\",\"pos here\",\"pos clear\",\"pos survey [min]|stop\",\"pos status\",\"mode auto|gps|fixed\","
                "\"units imperial|metric\",\"page nav|list|cmd|status\",\"next\",\"cmd <id> wifi|rearm|poweroff\","
                "\"trackers clear|stale\",\"lkp clear\",\"key <hex>|reset\",\"gps\",\"stats\",\"log [clear|csv|kml|gpx]\","
                "\"logx <csv|kml|gpx> <from> <n>\",\"rot 0-3\",\"beep on|off\",\"light on|off\",\"ble on|off|pin|forget\",\"poweroff\",\"reboot\"]}");
+    outEnd();
+  } else if (cmd == "pos" && (arg == "survey" || arg.startsWith("survey "))) {
+    // pos survey [minutes]: average good fixes, then save as the fixed position (mode fixed)
+    long mins = arg.length() > 7 ? arg.substring(7).toInt() : kSurveyDefaultS / 60;
+    if (arg.substring(7) == "stop") { s_survey.stop(); snprintf(s_surveyMsg, sizeof s_surveyMsg, "stopped"); }
+    else { s_survey.start((uint32_t)constrain(mins, 1L, 60L) * 60, millis()); snprintf(s_surveyMsg, sizeof s_surveyMsg, "running"); }
+    outf("{\"type\":\"survey\",\"running\":%d,\"msg\":\"%s\",\"duration_s\":%lu}", s_survey.running(), s_surveyMsg,
+         (unsigned long)s_survey.durationS()); outEnd();
+  } else if (cmd == "pos" && arg == "status") {
+    auto f = basePos.fixed();
+    outf("{\"type\":\"survey\",\"running\":%d,\"msg\":\"%s\",\"elapsed_s\":%lu,\"duration_s\":%lu,\"epochs\":%lu,\"used\":%lu,"
+         "\"lat\":%.7f,\"lon\":%.7f,\"alt\":%.1f,\"sigma_h\":%.1f,\"sigma_v\":%.1f,\"fixed\":%s,\"mode\":\"%s\",\"flat\":%.7f,\"flon\":%.7f,\"falt\":%.1f}",
+         s_survey.running(), s_surveyMsg, (unsigned long)s_survey.elapsedS(millis()), (unsigned long)s_survey.durationS(),
+         (unsigned long)s_survey.seen(), (unsigned long)s_survey.used(), s_survey.lat(), s_survey.lon(), s_survey.alt(),
+         s_survey.sigmaH(), s_survey.sigmaV(), basePos.hasFixed() ? "true" : "false", nav::toString(basePos.mode()), f.latDeg, f.lonDeg, f.altM);
     outEnd();
   } else if (cmd == "pos") {
     double la, lo, al;
@@ -580,9 +636,11 @@ static void handleCommand(String c, Print& out, bool fromUsb) {
     s_set.beep = arg != "off"; saveSettings();
     outf("{\"type\":\"ok\",\"beep\":%u}", s_set.beep); outEnd(); beep(2700, 80);
   } else if (cmd == "io") {               // raw input levels (1 = released for these active-LOW inputs)
-    outf("{\"type\":\"io\",\"button1\":%d,\"button2\":%d,\"touch\":%d,\"touch_edges\":%lu,\"light\":%d,\"drv_en\":%d}",
+    outf("{\"type\":\"io\",\"button1\":%d,\"button2\":%d,\"touch\":%d,\"touch_edges\":%lu,\"light\":%d,\"drv_en\":%d,"
+         "\"touch_recoveries\":%lu,\"touch_last_recover_s\":%ld}",
          digitalRead(BUTTON_PIN), digitalRead(BUTTON2_PIN), digitalRead(TOUCH_PIN), (unsigned long)s_touchEdges, digitalRead(EPD_BL),
-         digitalRead(PIN_DRV_EN)); outEnd();
+         digitalRead(PIN_DRV_EN), (unsigned long)s_touchRecoveries,
+         s_touchRecoveries ? (long)((millis() - s_touchLastRecoverMs) / 1000) : -1L); outEnd();
     if (arg == "reset") s_touchEdges = 0;
     // diagnostics: io pull up|down|none re-configures the touch pad input
     else if (arg == "drv on" || arg == "drv off") { digitalWrite(PIN_DRV_EN, arg == "drv on" ? HIGH : LOW); s_touchEdges = 0; }
@@ -671,8 +729,13 @@ static void pollInputs() {
   if (cur && !prev && !longFired && now - downAt > 30) { onShort(); s_dirty = s_urgent = true; }
   prev = cur;
   bool t = digitalRead(TOUCH_PIN);       // active LOW
+  static bool tStuck = false;
   if (!t && tPrev) tDownAt = now;
-  if (t && !tPrev && now - tDownAt > 30) { onTouch(); s_dirty = s_urgent = true; }
+  if (!t && now - tDownAt > kTouchStuckMs) {       // stuck: re-initialise, retry every 10 s while it stays LOW
+    touchReinit(); tStuck = true; tDownAt = now;
+  }
+  if (t && !tPrev && !tStuck && now - tDownAt > 30) { onTouch(); s_dirty = s_urgent = true; }
+  if (t) tStuck = false;
   tPrev = t;
   if (s_ui.cmdConfirm && now - s_confirmAt > 5000) { s_ui.cmdConfirm = false; s_dirty = s_urgent = true; }
 }
@@ -752,6 +815,7 @@ void setup() {
 
   Serial1.begin(GPS_BAUD_DEFAULT);       // L76K NMEA on the variant's Serial1 pins
   delay(100); l76kSetup();
+  if (!basePos.hasFixed()) { s_survey.start(kSurveyDefaultS, millis()); snprintf(s_surveyMsg, sizeof s_surveyMsg, "running (auto at boot)"); }
   netkey::load(key);
   netkey::fingerprint(key, s_keyFp);
   Serial.printf("Network key fingerprint: %s\n", s_keyFp);

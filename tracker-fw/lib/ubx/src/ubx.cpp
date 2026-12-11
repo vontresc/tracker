@@ -111,6 +111,15 @@ uint16_t cfgNavx5AckAiding(bool on, uint8_t o[40]) {
   return 40;
 }
 
+uint16_t cfgSbasAutoScan(uint8_t o[8]) {
+  memset(o, 0, 8);
+  o[0] = 0x01;                      // mode: enabled, no testbed data
+  o[1] = 0x07;                      // usage: range | diffCorr | integrity
+  o[2] = 3;                         // maxSBAS: track up to 3 GEOs
+  // scanmode2 / scanmode1 = 0: auto-scan every valid PRN (the M8 default list misses some current WAAS GEOs)
+  return 8;
+}
+
 uint16_t mgaIniPosLlh(int32_t lat, int32_t lon, int32_t alt, uint32_t acc, uint8_t o[20]) {
   memset(o, 0, 20);
   o[0] = 0x01;                      // type POS_LLH, version 0
