@@ -39,6 +39,26 @@ static void test_mga_builders() {
   TEST_ASSERT_EQUAL(20, b[8]); TEST_ASSERT_EQUAL_HEX8(0x40, b[16]); TEST_ASSERT_EQUAL_HEX8(0x4B, b[17]);
 }
 
+static ubx::Pvt pvt(bool fix, uint8_t sv, uint32_t itow) {
+  ubx::Pvt p; p.fixType = fix ? 3 : 0; p.gnssFixOk = fix; p.numSv = sv; p.itowMs = itow;
+  p.latDeg = fix ? 43.09 : 0; p.hAccM = fix ? 5 : 40; return p;
+}
+static void test_fix_filter() {
+  ubx::FixFilter f(1);
+  TEST_ASSERT_EQUAL(0, f.update(pvt(false, 0, 0)).fixType);          // no fix yet: nothing to hold
+  TEST_ASSERT_EQUAL(3, f.update(pvt(true, 5, 500)).fixType);
+  const ubx::Pvt& h = f.update(pvt(false, 0, 1000));                  // single dropout: held
+  TEST_ASSERT_EQUAL(3, h.fixType); TEST_ASSERT_EQUAL(5, h.numSv);
+  TEST_ASSERT_EQUAL_UINT32(1000, h.itowMs);                           // time still advances
+  TEST_ASSERT_EQUAL(3, f.update(pvt(true, 7, 1500)).fixType);         // alternating pattern stays fixed
+  TEST_ASSERT_EQUAL(3, f.update(pvt(false, 0, 2000)).fixType);
+  TEST_ASSERT_EQUAL(3, f.update(pvt(true, 7, 2500)).fixType);
+  TEST_ASSERT_EQUAL(3, f.update(pvt(false, 0, 3000)).fixType);        // real outage: 1st epoch held...
+  TEST_ASSERT_EQUAL(0, f.update(pvt(false, 0, 3500)).fixType);        // ...2nd reported as lost
+  TEST_ASSERT_EQUAL(0, f.update(pvt(false, 0, 4000)).numSv);
+  TEST_ASSERT_EQUAL_UINT32(3, f.held());
+}
+
 static void test_frame_checksum_mon_ver_poll() {
   uint8_t out[8];
   size_t n = ubx::frame(0x0A, 0x04, nullptr, 0, out);
@@ -103,5 +123,6 @@ int main() {
   RUN_TEST(test_cfg_builders);
   RUN_TEST(test_dbd_image_roundtrip);
   RUN_TEST(test_mga_builders);
+  RUN_TEST(test_fix_filter);
   return UNITY_END();
 }

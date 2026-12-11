@@ -7,3 +7,6 @@ softrf-*/
 # macOS
 .DS_Store
 notes.txt
+
+# Walk-test logs: GPS tracks around the house (repo is public)
+walk-*/

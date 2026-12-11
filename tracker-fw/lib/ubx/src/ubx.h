@@ -53,6 +53,34 @@ struct Pvt {
 };
 bool parsePvt(const uint8_t* p, uint16_t len, Pvt& out);
 
+// Fix debounce. Right after the first fix the M8 can alternate solution epochs with "no fix, 0 SV" epochs
+// for several seconds (seen 2026-12-11: 6 single-epoch drops in the first 6 s at 2 Hz). FixFilter holds the
+// last good fix through up to `maxHold` consecutive no-fix epochs; a longer outage is reported as lost.
+class FixFilter {
+ public:
+  explicit FixFilter(uint8_t maxHold = 1) : maxHold_(maxHold) {}
+  // Returns the PVT to use for this epoch: the new one, or the held last good fix.
+  const Pvt& update(const Pvt& p) {
+    bool ok = (p.fixType == 3 || p.fixType == 4) && p.gnssFixOk;
+    if (ok) { good_ = p; have_ = true; miss_ = 0; out_ = p; return out_; }
+    if (have_ && miss_ < maxHold_) {   // hold: keep the good solution, take the fresh time fields
+      miss_++; held_++;
+      out_ = good_;
+      out_.itowMs = p.itowMs; out_.year = p.year; out_.month = p.month; out_.day = p.day;
+      out_.hour = p.hour; out_.minute = p.minute; out_.second = p.second;
+      out_.dateValid = p.dateValid; out_.timeValid = p.timeValid; out_.fullyResolved = p.fullyResolved;
+      return out_;
+    }
+    have_ = false; out_ = p; return out_;
+  }
+  uint32_t held() const { return held_; }   // epochs bridged since boot (diagnostics)
+ private:
+  uint8_t maxHold_, miss_ = 0;
+  bool have_ = false;
+  uint32_t held_ = 0;
+  Pvt good_, out_;
+};
+
 // Unix seconds from the PVT date/time (0 if not valid).
 uint32_t unixTime(const Pvt& p);
 

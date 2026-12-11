@@ -215,9 +215,10 @@ static bool beginGnss() {
   return true;
 }
 
+static ubx::FixFilter s_fixFilter(1);
 static bool readGnss() {
   if (!gnssOk || !gnss.poll()) return false;
-  const auto& p = gnss.pvt();
+  const auto& p = s_fixFilter.update(gnss.pvt());   // bridges single no-fix epochs (see ubx::FixFilter)
   tlm.fix3d     = (p.fixType == 3 || p.fixType == 4) && p.gnssFixOk;
   tlm.timeValid = p.timeValid;
   tlm.itowMs    = p.itowMs;
@@ -566,10 +567,10 @@ static void handleCommand(String c, Print& out, bool fromUsb) {
     char b[300]; int n;
     n = snprintf(b, sizeof b, "{\"type\":\"gnss\",\"pvt_n\":%lu,\"ck_err\":%lu,\"date\":\"%04u-%02u-%02u\",\"time\":\"%02u:%02u:%02u\","
                  "\"date_ok\":%d,\"time_ok\":%d,\"resolved\":%d,\"fix_type\":%u,\"fix_ok\":%d,\"num_sv\":%u,\"hacc_m\":%.1f,\"vacc_m\":%.1f,"
-                 "\"rate_hz\":%u,\"dyn\":%u",
+                 "\"rate_hz\":%u,\"dyn\":%u,\"fix_held\":%lu",
                  (unsigned long)gnss.pvtCount(), (unsigned long)gnss.parser().badChecksums(), v.year, v.month, v.day,
                  v.hour, v.minute, v.second, v.dateValid, v.timeValid, v.fullyResolved, v.fixType, v.gnssFixOk, v.numSv,
-                 v.hAccM, v.vAccM, cfg.rateHz, cfg.dynModel);
+                 v.hAccM, v.vAccM, cfg.rateHz, cfg.dynModel, (unsigned long)s_fixFilter.held());
     out.write(b, n);
     uint16_t hl; const uint8_t* h = gnss.hw(hl);
     if (hl >= 60 && gnss.hwAgeMs() < 15000) {
