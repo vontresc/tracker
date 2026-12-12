@@ -37,7 +37,7 @@ Save anything you want first, then:
 - [ ] Both trackers: profile `normal`, rate 2 Hz, dyn 8 (airborne <4g), power 17 dBm
 
 ### Bluetooth dry run (so you're not debugging pairing in a field)
-- [ ] `cd tracker-fw/web/tracker_ble && python3 -m http.server 8000`, then open `http://localhost:8000` in Chrome
+- [ ] `cd tracker-fw && make serve`, then open `http://localhost:8765/tracker_ble/index.html` in Chrome (see `docs/web-console.md`)
 - [ ] Connect to **Tracker-0001**: status loads, change `name` and save, change it back
 - [ ] Connect to **Tracker-0002**: same
 - [ ] Optional: save the page to the phone (Android Chrome) for use without a laptop

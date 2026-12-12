@@ -13,7 +13,7 @@ TRACKER_BEFORE := $(if $(findstring usbmodem2040,$(TRACKER_PORT)),no_reset,defau
 # T-Echo Plus handheld base: nRF52 UF2 bootloader, nrfutil DFU over USB (1200-bps touch)
 TECHO_PORT   ?= $(firstword $(wildcard /dev/cu.usbmodem*))
 
-.PHONY: build test tracker base techo mon-techo hw-tracker hw-base mon-tracker mon-base ports clean keys
+.PHONY: build test tracker base techo mon-techo hw-tracker hw-base mon-tracker mon-base ports clean keys serve serve-bg serve-stop
 keys:         ; @./tools/gen_netkey.sh
 build: keys   ; pio run
 test:         ; pio test -e native
@@ -27,3 +27,9 @@ mon-tracker:  ; pio device monitor -p $(TRACKER_PORT) -b 115200
 mon-base:     ; pio device monitor -p $(BASE_PORT) -b 115200
 ports:        ; @ls /dev/cu.usb* 2>/dev/null
 clean:        ; pio run -t clean
+
+# Web Bluetooth console pages (web/) on http://localhost:$(WEB_PORT). See docs/web-console.md.
+WEB_PORT ?= 8765
+serve:        ; python3 tools/serve_web.py --port $(WEB_PORT)
+serve-bg:     ; @nohup python3 tools/serve_web.py --port $(WEB_PORT) > /tmp/tracker-web.log 2>&1 & sleep 1; cat /tmp/tracker-web.log
+serve-stop:   ; @pids=$$(lsof -ti tcp:$(WEB_PORT) -sTCP:LISTEN); [ -n "$$pids" ] && kill $$pids && echo "stopped" || echo "not running"
